@@ -1637,6 +1637,10 @@ class SocialNetworksPage extends StatelessWidget {
     'https://www.tiktok.com/@les_twiix',
   );
 
+  static final Uri _youtubeUri = Uri.parse(
+    'https://www.youtube.com/@lestwiix',
+  );
+
   Future<void> _openUrl(BuildContext context, Uri uri) async {
     final ok = await launchUrl(
       uri,
@@ -1771,6 +1775,16 @@ class SocialNetworksPage extends StatelessWidget {
               title: 'TikTok',
               subtitle: 'Lives, extraits et délires',
               uri: _tiktokUri,
+            ),
+
+            const SizedBox(height: 18),
+
+            _socialCard(
+              context: context,
+              imagePath: 'assets/images/social_youtube.jpg',
+              title: 'YouTube',
+              subtitle: 'Vidéos, best of et moments forts',
+              uri: _youtubeUri,
             ),
           ],
         ),
