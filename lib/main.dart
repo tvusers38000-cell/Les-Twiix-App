@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+// Keep compatibility with Flutter versions that bundle Material.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
