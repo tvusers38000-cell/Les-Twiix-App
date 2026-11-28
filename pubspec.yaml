@@ -26,14 +26,14 @@ flutter:
   assets:
     - assets/images/logo_source.jpg
     - assets/images/twiix_profile_logo.png
-    - assets/images/twiix_offline_pixel.png
-    - assets/images/twiix_live_pixel.png
-    - assets/images/social_instagram.png
-    - assets/images/social_tiktok.png
-    - assets/images/social_youtube.jpg
-    - assets/images/boutique_twiix.png
-    - assets/images/mascotte_run_frame.png
-    - assets/images/mascotte_run_cover.png
+    - assets/images/twiix_offline_pixel.webp
+    - assets/images/twiix_live_pixel.webp
+    - assets/images/social_instagram.webp
+    - assets/images/social_tiktok.webp
+    - assets/images/social_youtube.webp
+    - assets/images/boutique_twiix.webp
+    - assets/images/mascotte_run_frame.webp
+    - assets/images/mascotte_run_cover.webp
     - assets/images/mascotte_run_grenoble.png
     - assets/images/mascotte_run_marseille.png
     - assets/images/mascotte_run_paris.png
@@ -46,9 +46,9 @@ flutter:
     - assets/images/mascotte_run_paris_eiffel.png
     - assets/images/mascotte_run_paris_notre_dame.png
     - assets/images/mascotte_run_paris_parc_des_princes.png
-    - assets/images/mascotte_run_wendy.png
-    - assets/images/mascotte_run_swan.png
-    - assets/images/mascotte_run_dean.png
+    - assets/images/mascotte_run_wendy.webp
+    - assets/images/mascotte_run_swan.webp
+    - assets/images/mascotte_run_dean.webp
     - assets/images/mascotte_run_twiix.png
     - assets/images/planning_source.jpeg
     - assets/images/badges/

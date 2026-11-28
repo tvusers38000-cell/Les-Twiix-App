@@ -832,14 +832,14 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
   String get _skinAssetName {
     switch (skinId) {
       case 'wendy':
-        return 'mascotte_run_wendy.png';
+        return 'mascotte_run_wendy.webp';
       case 'swan':
-        return 'mascotte_run_swan.png';
+        return 'mascotte_run_swan.webp';
       case 'dean':
-        return 'mascotte_run_dean.png';
+        return 'mascotte_run_dean.webp';
       case 'gnomi':
       default:
-        return 'mascotte_run_frame.png';
+        return 'mascotte_run_frame.webp';
     }
   }
 

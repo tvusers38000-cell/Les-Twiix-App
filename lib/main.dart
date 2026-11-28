@@ -1418,8 +1418,8 @@ class _HeroCardState extends State<HeroCard>
   @override
   Widget build(BuildContext context) {
     final imagePath = widget.isLive
-        ? 'assets/images/twiix_live_pixel.png'
-        : 'assets/images/twiix_offline_pixel.png';
+        ? 'assets/images/twiix_live_pixel.webp'
+        : 'assets/images/twiix_offline_pixel.webp';
 
     return AnimatedBuilder(
       animation: _pulse,
@@ -1545,7 +1545,7 @@ class BoutiquePage extends StatelessWidget {
             ClipRRect(
               borderRadius: BorderRadius.circular(24),
               child: Image.asset(
-                'assets/images/boutique_twiix.png',
+                'assets/images/boutique_twiix.webp',
                 width: double.infinity,
                 fit: BoxFit.cover,
               ),
@@ -1763,7 +1763,7 @@ class SocialNetworksPage extends StatelessWidget {
 
             _socialCard(
               context: context,
-              imagePath: 'assets/images/social_instagram.png',
+              imagePath: 'assets/images/social_instagram.webp',
               title: 'Instagram',
               subtitle: 'Coulisses, moments et actualités',
               uri: _instagramUri,
@@ -1773,7 +1773,7 @@ class SocialNetworksPage extends StatelessWidget {
 
             _socialCard(
               context: context,
-              imagePath: 'assets/images/social_tiktok.png',
+              imagePath: 'assets/images/social_tiktok.webp',
               title: 'TikTok',
               subtitle: 'Lives, extraits et délires',
               uri: _tiktokUri,
@@ -1783,7 +1783,7 @@ class SocialNetworksPage extends StatelessWidget {
 
             _socialCard(
               context: context,
-              imagePath: 'assets/images/social_youtube.jpg',
+              imagePath: 'assets/images/social_youtube.webp',
               title: 'YouTube',
               subtitle: 'Vidéos, best of et moments forts',
               uri: _youtubeUri,
@@ -6390,7 +6390,7 @@ class _MascotteRunPageState extends State<MascotteRunPage> {
                 width: double.infinity,
                 color: Colors.black,
                 child: Image.asset(
-                  'assets/images/mascotte_run_cover.png',
+                  'assets/images/mascotte_run_cover.webp',
                   fit: BoxFit.contain,
                 ),
               ),
@@ -7074,7 +7074,7 @@ class _MascotteRunWardrobePageState
     {
       'id': 'gnomi',
       'name': 'Gnomi',
-      'asset': 'assets/images/mascotte_run_frame.png',
+      'asset': 'assets/images/mascotte_run_frame.webp',
       'distance': 0,
       'description': 'Le héros de toujours.',
       'color': Color(0xFFFF2E93),
@@ -7082,7 +7082,7 @@ class _MascotteRunWardrobePageState
     {
       'id': 'wendy',
       'name': 'Wendy',
-      'asset': 'assets/images/mascotte_run_wendy.png',
+      'asset': 'assets/images/mascotte_run_wendy.webp',
       'distance': 500,
       'description': 'Toujours pleine d’énergie.',
       'color': Color(0xFFFF4DA6),
@@ -7090,7 +7090,7 @@ class _MascotteRunWardrobePageState
     {
       'id': 'swan',
       'name': 'Swan',
-      'asset': 'assets/images/mascotte_run_swan.png',
+      'asset': 'assets/images/mascotte_run_swan.webp',
       'distance': 2000,
       'description': 'Fidèle et courageux.',
       'color': Color(0xFF2196F3),
@@ -7098,7 +7098,7 @@ class _MascotteRunWardrobePageState
     {
       'id': 'dean',
       'name': 'Dean',
-      'asset': 'assets/images/mascotte_run_dean.png',
+      'asset': 'assets/images/mascotte_run_dean.webp',
       'distance': 3500,
       'description': 'Une vraie boule d’énergie.',
       'color': Color(0xFFFF4B3E),
@@ -7802,14 +7802,14 @@ class _MascotteRunBadgesPageState
       'title': 'Twiix Droit',
       'subtitle': 'Déclenche PLUIE DE BALLONS !',
       'asset':
-          'assets/images/badges/mascotte_run/twiix_droit.png',
+          'assets/images/badges/mascotte_run/twiix_droit.webp',
     },
     {
       'key': 'mascotte_run_badge_3_2_zin',
       'title': '3, 2, ZIN !',
       'subtitle': 'Déclenche le MODE TWIIX ×2',
       'asset':
-          'assets/images/badges/mascotte_run/3_2_zin.png',
+          'assets/images/badges/mascotte_run/3_2_zin.webp',
     },
   ];
 
