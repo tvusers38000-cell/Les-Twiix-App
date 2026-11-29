@@ -1,4 +1,6 @@
 import 'dart:math';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flame/cache.dart';
 import 'package:flame/components.dart';
@@ -336,69 +338,271 @@ class RoadTripBackdrop extends PositionComponent {
   }
 }
 
-class PixelFootball extends PositionComponent {
-  PixelFootball({
+// The sprite is deformed below the torso. The head and jersey stay stable,
+// while the paws move through opposing strides.
+class RunningMascot extends PositionComponent {
+  RunningMascot({
+    required ui.Image image,
     required Vector2 position,
-  }) : super(
+  }) : super(position: position, size: Vector2(105, 75)) {
+    _fur.shader = ui.ImageShader(
+      image,
+      TileMode.clamp,
+      TileMode.clamp,
+      Float64List.fromList([
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 1,
+      ]),
+    );
+    _texture = [
+      for (var y = 0; y <= _grid; y++)
+        for (var x = 0; x <= _grid; x++)
+          Offset(image.width * x / _grid, image.height * y / _grid),
+    ];
+  }
+
+  static const _grid = 10;
+  static final _indices = [
+    for (var y = 0; y < _grid; y++)
+      for (var x = 0; x < _grid; x++) ...[
+        y * (_grid + 1) + x,
+        y * (_grid + 1) + x + 1,
+        (y + 1) * (_grid + 1) + x,
+        y * (_grid + 1) + x + 1,
+        (y + 1) * (_grid + 1) + x + 1,
+        (y + 1) * (_grid + 1) + x,
+      ],
+  ];
+
+  final _fur = Paint()..filterQuality = FilterQuality.low;
+  late final List<Offset> _texture;
+  double phase = 0;
+  double landing = 0;
+  double rise = 0;
+  bool airborne = false;
+
+  void resetPose() {
+    phase = 0;
+    landing = 0;
+    rise = 0;
+    airborne = false;
+  }
+
+  @override
+  void render(Canvas canvas) {
+    final stride = sin(phase);
+    final lift = cos(phase);
+    final stretch = airborne ? 0.035 * rise : 0.018 * lift;
+    final bob = airborne ? 0.0 : -2.4 * (1 - cos(2 * phase)) / 2;
+    final bend = airborne ? -0.14 * rise : 0.035 * stride;
+    final heightScale = 1 + stretch - 0.11 * landing;
+    final widthScale = 1 - stretch + 0.07 * landing;
+
+    final vertices = <Offset>[];
+    for (var iy = 0; iy <= _grid; iy++) {
+      final y = iy / _grid;
+      final paw = Curves.easeIn.transform(
+        ((y - 0.52) / 0.43).clamp(0.0, 1.0).toDouble(),
+      );
+      for (var ix = 0; ix <= _grid; ix++) {
+        final x = ix / _grid;
+        final side = ((x - 0.52) * 5).clamp(-1.0, 1.0).toDouble();
+        final step = airborne ? 0.45 + 0.55 * rise : stride * side;
+        final tuck = airborne
+            ? 6.5 + 4 * rise
+            : 7.0 * max(0.0, lift * side);
+        vertices.add(Offset(
+          size.x * (x - 0.5) + paw * step * 10,
+          size.y * (y - 0.92) - paw * tuck,
+        ));
+      }
+    }
+
+    final mesh = ui.Vertices(
+      ui.VertexMode.triangles,
+      vertices,
+      textureCoordinates: _texture,
+      indices: _indices,
+    );
+    canvas.save();
+    canvas.translate(size.x / 2, size.y * 0.92 + bob);
+    canvas.rotate(bend);
+    canvas.scale(widthScale, heightScale);
+    canvas.drawVertices(mesh, BlendMode.srcOver, _fur);
+    canvas.restore();
+    mesh.dispose();
+  }
+}
+
+class PixelFootball extends PositionComponent {
+  PixelFootball({required Vector2 position})
+      : super(
           position: position,
           size: Vector2.all(30),
           anchor: Anchor.center,
         );
 
   double get radius => 15;
+  double spin = 0;
+  double _clock = 0;
+  static const _center = Offset(15, 15);
+  static const _gold = Color(0xFFFFBE46);
+
+  static final _surface = Paint()
+    ..shader = const RadialGradient(
+      center: Alignment(-0.42, -0.48),
+      colors: [Colors.white, Color(0xFFFFF5D6), Color(0xFFD5A653)],
+      stops: [0, 0.62, 1],
+    ).createShader(Rect.fromCircle(center: _center, radius: 13));
+
+  static final _halo = Paint()
+    ..shader = const RadialGradient(
+      colors: [Color(0xACFFB92F), Color(0x41FF9D16), Color(0x00FF9D16)],
+      stops: [0.28, 0.60, 1],
+    ).createShader(Rect.fromCircle(center: _center, radius: 27));
+
+  static final _panel = Paint()..color = const Color(0xFF2B1827);
+  static final _seam = Paint()
+    ..color = const Color(0xFF8F6942)
+    ..strokeWidth = 0.8;
+
+  static Path _pentagon(Offset center, double radius, double angle) {
+    final path = Path();
+    for (var i = 0; i < 5; i++) {
+      final a = angle + i * pi * 2 / 5;
+      final point = center + Offset(cos(a), sin(a)) * radius;
+      if (i == 0) {
+        path.moveTo(point.dx, point.dy);
+      } else {
+        path.lineTo(point.dx, point.dy);
+      }
+    }
+    return path..close();
+  }
+
+  @override
+  void update(double dt) {
+    super.update(dt);
+    _clock = (_clock + dt) % (2 * pi);
+  }
 
   @override
   void render(Canvas canvas) {
-    super.render(canvas);
+    final pulse = (1 + sin(_clock * 4)) / 2;
+    canvas.save();
+    canvas.translate(15, 15);
+    canvas.scale(0.92 + pulse * 0.08);
+    canvas.translate(-15, -15);
+    canvas.drawCircle(_center, 27, _halo);
+    canvas.restore();
 
-    final center = Offset(size.x / 2, size.y / 2);
-
-    canvas.drawCircle(
-      center,
-      14,
-      Paint()..color = Colors.white,
+    canvas.drawCircle(_center, 13.7, Paint()..color = _gold);
+    canvas.drawCircle(_center, 12.8, _surface);
+    canvas.save();
+    canvas.clipPath(
+      Path()..addOval(Rect.fromCircle(center: _center, radius: 12.1)),
     );
+    final middle = _center + Offset(sin(spin) * 3, cos(spin) * 2);
+    for (var i = 0; i < 5; i++) {
+      final a = spin + i * pi * 2 / 5;
+      final direction = Offset(cos(a), sin(a));
+      final outer = _center + direction * 13;
+      canvas.drawLine(middle + direction * 4, outer, _seam);
+      canvas.drawPath(_pentagon(outer, 4.8, a), _panel);
+    }
+    canvas.drawPath(_pentagon(middle, 5.2, spin), _panel);
+    canvas.restore();
 
-    canvas.drawCircle(
-      center,
-      14,
+    canvas.drawArc(
+      Rect.fromCircle(center: _center, radius: 10.5),
+      -2.8,
+      0.92,
+      false,
       Paint()
-        ..color = Colors.black
+        ..color = const Color(0xE6FFFFFF)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2,
+        ..strokeCap = StrokeCap.round
+        ..strokeWidth = 1.4,
     );
-
-    final black = Paint()..color = const Color(0xFF111111);
-
-    final middle = Path()
-      ..moveTo(15, 8)
-      ..lineTo(21, 12)
-      ..lineTo(19, 19)
-      ..lineTo(11, 19)
-      ..lineTo(9, 12)
-      ..close();
-
-    canvas.drawPath(middle, black);
-
-    canvas.drawRect(
-      const Rect.fromLTWH(3, 10, 5, 6),
-      black,
+    final a = -_clock * 3;
+    _drawCollectSpark(
+      canvas,
+      _center + Offset(cos(a), sin(a)) * 19,
+      2.4 + pulse * 1.5,
+      Paint()..color = const Color(0xFFFFEBB0),
     );
+  }
+}
 
-    canvas.drawRect(
-      const Rect.fromLTWH(22, 10, 5, 6),
-      black,
-    );
+void _drawCollectSpark(Canvas canvas, Offset at, double size, Paint paint) {
+  final x = at.dx;
+  final y = at.dy;
+  final inner = size * 0.22;
+  canvas.drawPath(
+    Path()
+      ..moveTo(x, y - size)
+      ..lineTo(x + inner, y - inner)
+      ..lineTo(x + size, y)
+      ..lineTo(x + inner, y + inner)
+      ..lineTo(x, y + size)
+      ..lineTo(x - inner, y + inner)
+      ..lineTo(x - size, y)
+      ..lineTo(x - inner, y - inner)
+      ..close(),
+    paint,
+  );
+}
 
-    canvas.drawRect(
-      const Rect.fromLTWH(7, 22, 6, 4),
-      black,
-    );
+class BallCollectBurst extends PositionComponent {
+  BallCollectBurst({required Vector2 position, required this.bonus})
+      : super(position: position, priority: 46);
 
-    canvas.drawRect(
-      const Rect.fromLTWH(17, 22, 6, 4),
-      black,
+  final bool bonus;
+  double _age = 0;
+
+  @override
+  void update(double dt) {
+    _age += dt;
+    if (_age >= 0.46) removeFromParent();
+  }
+
+  @override
+  void render(Canvas canvas) {
+    final t = (_age / 0.46).clamp(0.0, 1.0).toDouble();
+    final eased = Curves.easeOutCubic.transform(t);
+    final tint = bonus ? const Color(0xFFFF65BA) : const Color(0xFFFFCF56);
+    final fade = 1 - t;
+    final paint = Paint()..color = tint.withValues(alpha: 0.78 * fade);
+    canvas.drawCircle(
+      Offset.zero,
+      11 + 34 * eased,
+      paint
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2 + 2 * fade,
     );
+    if (t < 0.35) {
+      canvas.drawCircle(
+        Offset.zero,
+        8 + eased * 16,
+        paint
+          ..style = PaintingStyle.fill
+          ..color = Colors.white.withValues(alpha: (1 - t / 0.35) * 0.65),
+      );
+    }
+    paint.style = PaintingStyle.fill;
+    for (var i = 0; i < 12; i++) {
+      final angle = i * pi / 6 + 0.12;
+      final distance = 6 + (30 + (i % 3) * 10) * eased;
+      final offset = Offset(
+        cos(angle) * distance,
+        sin(angle) * distance - t * 13,
+      );
+      paint.color = (i % 3 == 0 ? Colors.white : tint)
+          .withValues(alpha: fade);
+      _drawCollectSpark(canvas, offset, (2.8 + (i % 3)) * fade + 0.6, paint);
+    }
   }
 }
 
@@ -853,7 +1057,7 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
 
   late final RoadTripBackdrop backdrop;
   late final RectangleComponent ground;
-  late final SpriteComponent mascotte;
+  late final RunningMascot mascotte;
   late final TextComponent distanceText;
   late final TextComponent ballText;
   late final PixelObstacle obstacle;
@@ -949,10 +1153,9 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
       paint: Paint()..color = const Color(0xFF3E4F3A),
     );
 
-    mascotte = SpriteComponent(
-      sprite: await loadSprite(_skinAssetName),
+    mascotte = RunningMascot(
+      image: await images.load(_skinAssetName),
       position: Vector2(55, size.y - groundHeight - 75),
-      size: Vector2(105, 75),
       priority: 20,
     );
 
@@ -1522,7 +1725,7 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
     if (ballActive) {
       ball.position.x -= effectiveWorldSpeed * dt;
 
-      ball.angle += dt * (3.5 + worldSpeed / 140);
+      ball.spin = (ball.spin + dt * (3.5 + worldSpeed / 140)) % (2 * pi);
 
       if (ball.position.x + ball.radius < 0) {
         _respawnBall();
@@ -1547,38 +1750,15 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
       }
     }
 
+    _landingEffect = max(0.0, _landingEffect - dt);
+    mascotte.airborne = !onGround;
+    mascotte.rise = (verticalSpeed / -jumpForce.abs())
+        .clamp(-1.0, 1.0)
+        .toDouble();
+    mascotte.landing = _landingEffect / 0.16;
     if (onGround) {
-      final runPhase =
-          ((_runAnimationTime * (7 + worldSpeed / 80)).floor())
-                  .isEven
-              ? 1.0
-              : -1.0;
-
-      if (_landingEffect > 0) {
-        _landingEffect -= dt;
-
-        mascotte.scale = Vector2(
-          1.06,
-          0.92,
-        );
-        mascotte.angle = 0;
-      } else {
-        mascotte.scale = Vector2(
-          1.0,
-          1.0 + (runPhase * 0.025),
-        );
-        mascotte.angle = runPhase * 0.012;
-      }
-    } else {
-      mascotte.scale = Vector2(
-        1.0,
-        0.96,
-      );
-
-      mascotte.angle =
-          verticalSpeed < 0
-              ? -0.06
-              : 0.045;
+      final cadence = 3.2 + (worldSpeed - startSpeed) / 120;
+      mascotte.phase = (mascotte.phase + cadence * 2 * pi * dt) % (2 * pi);
     }
 
     if (_hasObstacleCollision()) {
@@ -1637,7 +1817,12 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
         volume: 0.55,
       );
 
-      _spawnBallParticles();
+      add(
+        BallCollectBurst(
+          position: ball.position.clone(),
+          bonus: gainedPoints > 50,
+        ),
+      );
 
       add(
         FloatingScoreText(
@@ -2468,28 +2653,8 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
       size.y - groundHeight - (lowBall ? 55 : 105),
     );
 
-    ball.angle = 0;
+    ball.spin = 0;
     ballActive = true;
-  }
-
-  void _spawnBallParticles() {
-    const colors = [
-      Colors.white,
-      Color(0xFFE91E63),
-      Color(0xFFFFD54F),
-    ];
-
-    for (int i = 0; i < 10; i++) {
-      final particle = CollectParticle(
-        position: Vector2(
-          ball.position.x + random.nextDouble() * 20 - 10,
-          ball.position.y + random.nextDouble() * 20 - 10,
-        ),
-        color: colors[i % colors.length],
-      )..priority = 30;
-
-      add(particle);
-    }
   }
 
   bool _hasObstacleCollision() {
@@ -3412,8 +3577,9 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
 
     mascotte.scale = Vector2.all(1.0);
     mascotte.angle = 0;
+    mascotte.resetPose();
     obstacle.angle = 0;
-    ball.angle = 0;
+    ball.spin = 0;
 
     onGround = true;
     gameOver = false;
