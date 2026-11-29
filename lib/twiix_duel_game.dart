@@ -148,19 +148,31 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       for (final camp in _Camp.values)
         load(camp.atlas, 'duel_${camp.atlas}.webp'),
     ]);
-    await _prepareKit(_career.kit);
+    await _prepareEquippedKits();
     if (mounted) setState(() => _loadingArt = false);
+  }
+
+  Future<void> _prepareEquippedKits() async {
+    if (!mounted) return;
+    final wanted = _Camp.values.map(_career.kitFor).toSet();
+    final names = wanted.map((kit) => kit.name).toSet();
+    for (final key in _field.art.keys.where((key) => key.contains('-')).toList()) {
+      if (!names.contains(key.split('-').last)) _field.art.remove(key)?.dispose();
+    }
+    for (final kit in wanted) {
+      if (!mounted) return;
+      await _prepareKit(kit);
+    }
   }
 
   Future<void> _prepareKit(_DuelKit kit) async {
     if (!mounted) return;
-    for (final key in _field.art.keys.where((key) => key.contains('-')).toList()) {
-      _field.art.remove(key)?.dispose();
-    }
     if (kit == _DuelKit.original) return;
-    if (kit.hasMatchAtlas && await _loadMatchAtlas(kit)) return;
+    if (kit.hasMatchAtlas &&
+        (_field.art.containsKey('match-${kit.name}') || await _loadMatchAtlas(kit))) return;
     for (final key in ['rear', 'gauche', 'droit']) {
       if (!mounted) return;
+      if (_field.art.containsKey('$key-${kit.name}')) continue;
       final source = _field.art[key];
       if (source == null) continue;
       try {
@@ -192,14 +204,15 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
     }
   }
 
-  Future<void> _equipKit(_DuelKit kit) async {
-    if (_loadingArt || kit == _career.kit || _kitProgress(kit) < kit.requirement) return;
+  Future<void> _equipKit(_Camp camp, _DuelKit kit) async {
+    if (_loadingArt || !kit.allows(camp) || kit == _career.kitFor(camp)
+        || _kitProgress(kit) < kit.requirement) return;
     setState(() {
-      _career.kit = kit;
+      _career.equipped[camp] = kit;
       _loadingArt = true;
     });
     unawaited(_saveCareer());
-    await _prepareKit(kit);
+    await _prepareEquippedKits();
     if (mounted) setState(() => _loadingArt = false);
   }
 
@@ -262,7 +275,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       _lastPoints = 0;
       _intro = showIntro;
       _field.reset(camp);
-      _field.kit = _career.kit;
+      _field.kit = _career.kitFor(camp);
     });
     if (!_ticker.isActive) {
       _previous = null;
@@ -385,12 +398,9 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       if (!_careerReady || _loadingArt) return;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(builder: (_) => _DuelWardrobePage(
-          selected: _career.kit,
+          selected: {for (final camp in _Camp.values) camp: _career.kitFor(camp)},
           bestStreak: _bestStreak,
           progress: {for (final kit in _DuelKit.values) kit: _kitProgress(kit)},
-          gauche: _field.art['gauche'],
-          droit: _field.art['droit'],
-          rear: _field.art['rear'],
           onEquip: _equipKit,
         )),
       );
@@ -762,6 +772,12 @@ enum _DuelKit {
   final String challenge;
   final int requirement;
   final IconData icon;
+  bool allows(_Camp camp) => switch (this) {
+    mistral => camp == _Camp.marseille,
+    minuit => camp == _Camp.paris,
+    _ => true,
+  };
+
   bool get hasMatchAtlas => switch (this) {
     electric || gold || gala || gnomi || cyber || captain => true,
     _ => false,
@@ -855,7 +871,12 @@ class _DuelCareer {
   int attempts = 0;
   int goals = 0;
   int series = 0;
-  _DuelKit kit = _DuelKit.original;
+  final equipped = <_Camp, _DuelKit>{};
+
+  _DuelKit kitFor(_Camp camp) {
+    final selected = equipped[camp] ?? _DuelKit.original;
+    return selected.allows(camp) ? selected : _DuelKit.original;
+  }
 
   void track(_Camp camp, _Result result, int streak, int points) {
     attempts++;
@@ -881,8 +902,14 @@ class _DuelCareer {
       goals = raw['goals'] as int? ?? 0;
       series = raw['series'] as int? ?? 0;
       strikes.restore(raw['specialCharge'], raw['styleGoals']);
-      kit = _DuelKit.values.firstWhere((item) => item.name == raw['kit'],
-        orElse: () => _DuelKit.original);
+      final saved = raw['kits'];
+      equipped.clear();
+      for (final camp in _Camp.values) {
+        final name = saved is Map ? saved[camp.name] : raw['kit'];
+        final kit = _DuelKit.values.firstWhere((item) => item.name == name,
+          orElse: () => _DuelKit.original);
+        if (kit.allows(camp)) equipped[camp] = kit;
+      }
       runs.clear();
       for (final row in (raw['runs'] as List? ?? const [])) {
         if (row is! List || row.length != 3 || row[1] is! int || row[2] is! int) continue;
@@ -901,7 +928,8 @@ class _DuelCareer {
   String encode() => jsonEncode({
     'attempts': attempts, 'goals': goals, 'series': series,
     'specialCharge': strikes.charge, 'styleGoals': strikes.encodeGoals(),
-    'kit': kit.name, 'runs': runs.map((run) => run.toJson()).toList(),
+    'kits': {for (final camp in _Camp.values) camp.name: kitFor(camp).name},
+    'runs': runs.map((run) => run.toJson()).toList(),
   });
 }
 

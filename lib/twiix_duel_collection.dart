@@ -9,118 +9,35 @@ class _DuelWardrobePage extends StatefulWidget {
     required this.selected,
     required this.bestStreak,
     required this.progress,
-    required this.gauche,
-    required this.droit,
-    required this.rear,
     required this.onEquip,
   });
 
-  final _DuelKit selected;
+  final Map<_Camp, _DuelKit> selected;
   final int bestStreak;
   final Map<_DuelKit, int> progress;
-  final ui.Image? gauche;
-  final ui.Image? droit;
-  final ui.Image? rear;
-  final Future<void> Function(_DuelKit) onEquip;
+  final Future<void> Function(_Camp, _DuelKit) onEquip;
 
   @override
   State<_DuelWardrobePage> createState() => _DuelWardrobePageState();
 }
 
 class _DuelWardrobePageState extends State<_DuelWardrobePage> {
-  final _sprites = <String, ui.Image>{};
-  late _DuelKit _selected;
+  late final _selected = Map<_Camp, _DuelKit>.of(widget.selected);
   _Camp _camp = _Camp.marseille;
   bool _equipping = false;
 
-  @override
-  void initState() {
-    super.initState();
-    _selected = widget.selected;
-    for (final (key, image) in [
-      ('gauche', widget.gauche),
-      ('droit', widget.droit),
-      ('rear', widget.rear),
-    ]) {
-      if (image != null) _sprites[key] = image.clone();
-    }
-    unawaited(_loadSprites());
-  }
-
-  Future<void> _loadSprites() async {
-    for (final kit in _DuelKit.values.skip(1)) {
-      if (!mounted) return;
-      try {
-        if (kit.hasMatchAtlas) {
-          final atlas = await _decodeMatchAtlas(kit);
-          if (!mounted) {
-            atlas.dispose();
-            return;
-          }
-          setState(() => _sprites['match-${kit.name}'] = atlas);
-          continue;
-        }
-
-        for (final key in ['gauche', 'droit', 'rear']) {
-          if (!mounted) return;
-          final source = _sprites[key]?.clone();
-          if (source == null) continue;
-          try {
-            final atlas = await _makeKit(source, kit, rear: key == 'rear');
-            if (atlas == null) continue;
-            if (!mounted) {
-              atlas.dispose();
-              return;
-            }
-            setState(() => _sprites['$key-${kit.name}'] = atlas);
-          } finally {
-            source.dispose();
-          }
-        }
-      } catch (error) {
-        debugPrint('Vestiaire du Duel : sprites indisponibles : $error');
-      }
-    }
-  }
-
-  Map<String, ui.Image> _artFor(_DuelKit kit) {
-    final entries = <String, ui.Image>{};
-    void include(String key) {
-      final image = _sprites[key];
-      if (image != null) entries[key] = image;
-    }
-
-    if (kit.hasMatchAtlas) {
-      include('match-${kit.name}');
-    } else if (kit == _DuelKit.original) {
-      include(_camp.atlas);
-      include('rear');
-    } else {
-      include('${_camp.atlas}-${kit.name}');
-      include('rear-${kit.name}');
-    }
-    return entries;
-  }
-
   Future<void> _equip(_DuelKit kit) async {
-    if (_equipping || _selected == kit) return;
+    final camp = _camp;
+    if (_equipping || !kit.allows(camp) || _selected[camp] == kit) return;
     setState(() {
-      _selected = kit;
+      _selected[camp] = kit;
       _equipping = true;
     });
     try {
-      await widget.onEquip(kit);
+      await widget.onEquip(camp, kit);
     } finally {
       if (mounted) setState(() => _equipping = false);
     }
-  }
-
-  @override
-  void dispose() {
-    for (final image in _sprites.values) {
-      image.dispose();
-    }
-    super.dispose();
   }
 
   @override
@@ -186,7 +103,7 @@ class _DuelWardrobePageState extends State<_DuelWardrobePage> {
             ),
             const SizedBox(height: 7),
             const Text(
-              'Touche un personnage pour l’animer.',
+              'Une tenue équipée par Twiix.',
               textAlign: TextAlign.center,
               style: TextStyle(color: Colors.white60, fontSize: 11),
             ),
@@ -199,14 +116,15 @@ class _DuelWardrobePageState extends State<_DuelWardrobePage> {
                     MediaQuery.textScalerOf(context).scale(16) <= 21;
                 Widget card(_DuelKit kit) => _DuelWardrobeCard(
                   kit: kit,
-                  art: _artFor(kit),
                   camp: _camp,
                   progress: widget.progress[kit] ?? 0,
-                  equipped: _selected == kit,
+                  equipped: _selected[_camp] == kit,
                   busy: _equipping,
                   onEquip: () => unawaited(_equip(kit)),
                 );
-                final kits = _DuelKit.values;
+                final kits = _DuelKit.values
+                    .where((kit) => kit.allows(_camp))
+                    .toList();
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -258,7 +176,6 @@ class _DuelWardrobePageState extends State<_DuelWardrobePage> {
 class _DuelWardrobeCard extends StatelessWidget {
   const _DuelWardrobeCard({
     required this.kit,
-    required this.art,
     required this.camp,
     required this.progress,
     required this.equipped,
@@ -266,7 +183,6 @@ class _DuelWardrobeCard extends StatelessWidget {
     required this.onEquip,
   });
   final _DuelKit kit;
-  final Map<String, ui.Image> art;
   final _Camp camp;
   final int progress;
   final bool equipped;
@@ -312,14 +228,7 @@ class _DuelWardrobeCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  child: art.isEmpty
-                      ? Icon(kit.icon, color: kit.tint, size: 44)
-                      : _DuelCostumePreview(
-                          key: ValueKey(camp),
-                          kit: kit,
-                          camp: camp,
-                          art: art,
-                        ),
+                  child: _DuelFrontPreview(kit: kit, camp: camp),
                 ),
               ),
             ),
@@ -419,101 +328,26 @@ class _DuelWardrobeCard extends StatelessWidget {
   }
 }
 
-class _DuelCostumePreview extends StatefulWidget {
-  const _DuelCostumePreview({
-    super.key,
-    required this.kit,
-    required this.camp,
-    required this.art,
-  });
+class _DuelFrontPreview extends StatelessWidget {
+  const _DuelFrontPreview({required this.kit, required this.camp});
   final _DuelKit kit;
   final _Camp camp;
-  final Map<String, ui.Image> art;
-
-  @override
-  State<_DuelCostumePreview> createState() => _DuelCostumePreviewState();
-}
-
-class _DuelCostumePreviewState extends State<_DuelCostumePreview>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _preview = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 790),
-    value: 1,
-  );
-
-  @override
-  void dispose() {
-    _preview.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    return Semantics(
-      label: '${widget.camp.twiix} en tenue ${widget.kit.label}',
-      button: !reduceMotion,
-      child: InkWell(
-        onTap: reduceMotion ? null : () => _preview.forward(from: 0),
-        child: RepaintBoundary(
-          child: CustomPaint(
-            painter: _DuelCostumePainter(
-              widget.kit,
-              widget.camp,
-              widget.art,
-              _preview,
-            ),
-            child: const SizedBox.expand(),
-          ),
-        ),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(3, 5, 3, 4),
+      child: Image.asset(
+        'assets/images/duel_collection/front_${kit.name}_${camp.atlas}.webp',
+        key: ValueKey((kit, camp)),
+        fit: BoxFit.contain,
+        semanticLabel: '${camp.twiix} en tenue ${kit.label}, vu de face',
+        cacheHeight: 384,
+        errorBuilder: (_, error, stackTrace) =>
+            Icon(kit.icon, color: kit.tint, size: 44),
       ),
     );
   }
-}
-
-class _DuelCostumePainter extends CustomPainter {
-  _DuelCostumePainter(this.kit, this.camp, this.art, this.progress)
-    : super(repaint: progress);
-
-  final _DuelKit kit;
-  final _Camp camp;
-  final Map<String, ui.Image> art;
-  final Animation<double> progress;
-  final _DuelField _previewField = _DuelField((_) {}, () {}, (_) {});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    _previewField
-      ..kit = kit
-      ..camp = camp
-      ..active = true
-      ..time = 0.79 * progress.value;
-    _previewField.art
-      ..clear()
-      ..addAll(art);
-    final scale = math.min(size.width / 144, size.height / 137);
-    // Track the striker through the approach to keep the actual match pose
-    // large enough to inspect on narrow portrait screens.
-    final step = _unit(_previewField.time / _previewField.kickAt);
-    final recovery = _smooth(
-      _unit((_previewField.time - _previewField.kickAt - .14) / .47),
-    );
-    final focus = Offset(
-      _mix(118, 163, _ease(step)) + recovery * 8,
-      _mix(307, 276, step) + 24,
-    );
-    canvas.save();
-    canvas.translate(size.width * .49, size.height * .90);
-    canvas.scale(scale);
-    canvas.translate(-focus.dx, -focus.dy);
-    _DuelPainter(_previewField)._shooter(canvas);
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(covariant _DuelCostumePainter previous) =>
-      previous.kit != kit || previous.camp != camp || previous.art != art;
 }
 
 enum _DuelBadge {
