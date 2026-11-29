@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -63,6 +64,9 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
   final _records = <_Camp, int>{};
   _Result? _lastResult;
   final _audio = _DuelAudio();
+  final _career = _DuelCareer();
+  bool _showSelection = false;
+  bool _careerReady = false;
   bool _muted = false;
   bool _foreground = true;
   bool _soundPreferenceChanged = false;
@@ -131,7 +135,31 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       for (final camp in _Camp.values)
         load(camp.atlas, 'duel_${camp.atlas}.webp'),
     ]);
+    await Future.wait([
+      for (final key in ['rear', 'gauche', 'droit'])
+        _prepareKits(key),
+    ]);
     if (mounted) setState(() => _loadingArt = false);
+  }
+
+  Future<void> _prepareKits(String key) async {
+    if (!mounted) return;
+    final source = _field.art[key];
+    if (source == null) return;
+    for (final kit in _DuelKit.values.skip(1)) {
+      if (!mounted) return;
+      try {
+        final image = await _makeKit(source, kit, rear: key == 'rear');
+        if (image == null) continue;
+        if (mounted) {
+          _field.art['$key-${kit.name}'] = image;
+        } else {
+          image.dispose();
+        }
+      } catch (error) {
+        debugPrint('Duel: variante de maillot indisponible : $error');
+      }
+    }
   }
 
   void _skipIntro() {
@@ -146,6 +174,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       if (!mounted) return;
       _prefs = prefs;
       setState(() {
+        _career.restore(prefs.getString(_DuelCareer.key));
         if (!_soundPreferenceChanged) {
           _muted = prefs.getBool('twiix_duel_muted') ?? false;
         }
@@ -162,6 +191,8 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       _syncMusic();
     } catch (_) {
       // A local storage failure should not interrupt the match.
+    } finally {
+      if (mounted) setState(() => _careerReady = true);
     }
   }
 
@@ -175,6 +206,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       _lastPoints = 0;
       _intro = showIntro;
       _field.reset(camp);
+      _field.kit = _career.kit;
     });
     if (!_ticker.isActive) {
       _previous = null;
@@ -196,6 +228,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
     final newPointsRecord = goal && score > (_pointRecords[camp] ?? 0);
     setState(() {
       _lastResult = result;
+      _career.track(camp, result, nextStreak, score);
       _streak = nextStreak;
       _lastPoints = nextPoints;
       _points = score;
@@ -203,6 +236,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       if (newStreakRecord) _records[camp] = nextStreak;
       if (newPointsRecord) _pointRecords[camp] = score;
     });
+    unawaited(_saveCareer());
     if (newStreakRecord) unawaited(_saveRecord(camp.recordKey, nextStreak));
     if (newPointsRecord) unawaited(_saveRecord(camp.pointsKey, score));
     if (!goal) {
@@ -212,7 +246,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
   }
 
   void _syncMusic() {
-    _audio.setMusic(_foreground && !_muted && _camp != null && !_done);
+    _audio.setMusic(_foreground && !_muted);
   }
 
   void _playEffect(String event) {
@@ -259,6 +293,160 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
     }
   }
 
+  Future<void> _saveCareer() async {
+    try {
+      final prefs = _prefs ?? await SharedPreferences.getInstance();
+      await prefs.setString(_DuelCareer.key, _career.encode());
+    } catch (_) {
+      // The session remains playable without local storage.
+    }
+  }
+
+  void _backToHub() {
+    _ticker.stop();
+    _audio.stopEffect();
+    setState(() {
+      _camp = null;
+      _intro = false;
+      _showSelection = false;
+    });
+  }
+
+  int get _bestStreak =>
+      math.max(_records[_Camp.marseille] ?? 0, _records[_Camp.paris] ?? 0);
+
+  Future<void> _openHubPanel(_HubPanel panel) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: _navy,
+      builder: (sheet) => SafeArea(
+        child: FractionallySizedBox(
+          heightFactor: 0.78,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 25),
+            children: [
+              Text(panel.label, style: _display(27)),
+              const SizedBox(height: 16),
+              ..._panelContent(sheet, panel),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _panelContent(BuildContext sheet, _HubPanel panel) {
+    final best = _bestStreak;
+    switch (panel) {
+      case _HubPanel.ranking:
+        return [
+          const Text('Tes 10 meilleures séries · Sur ce téléphone',
+              style: TextStyle(color: Colors.white70)),
+          const SizedBox(height: 10),
+          if (_career.runs.isEmpty)
+            const Text('Marque au moins un but et termine une série pour entrer au classement.'),
+          for (final (i, run) in _career.runs.indexed)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: CircleAvatar(
+                backgroundColor: run.camp.color.withValues(alpha: 0.17),
+                foregroundColor: run.camp.color,
+                child: Text('${i + 1}'),
+              ),
+              title: Text(run.camp.label),
+              subtitle: Text('${run.points} points'),
+              trailing: Text('${run.streak} ${run.streak == 1 ? 'but' : 'buts'}',
+                  style: _display(18)),
+            ),
+        ];
+      case _HubPanel.badges:
+        final badges = [
+          ('Premier ZIN', 'Marque ton premier but', Icons.sports_soccer_rounded, best >= 1),
+          ('Triplé', 'Marque 3 buts de suite', Icons.bolt_rounded, best >= 3),
+          ('Mur fissuré', 'Marque 6 buts de suite', Icons.shield_outlined, best >= 6),
+          ('Légende du Duel', 'Marque 10 buts de suite', Icons.emoji_events_rounded, best >= 10),
+          ('Sang-froid', 'Marque 20 buts au total', Icons.track_changes_rounded, _career.goals >= 20),
+        ];
+        return [
+          for (final badge in badges)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(badge.$3, color: badge.$4 ? const Color(0xFFFFC95D) : Colors.white38),
+              title: Text(badge.$1),
+              subtitle: Text(badge.$2),
+              trailing: Icon(
+                badge.$4 ? Icons.check_circle_rounded : Icons.lock_outline_rounded,
+                color: badge.$4 ? _blue : Colors.white38,
+              ),
+            ),
+        ];
+      case _HubPanel.wardrobe:
+        return [
+          const Text('Équipe le maillot de ton tireur, quel que soit ton camp.',
+              style: TextStyle(color: Colors.white70)),
+          const SizedBox(height: 10),
+          for (final kit in _DuelKit.values)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              enabled: best >= kit.requiredStreak && !_loadingArt,
+              leading: Icon(Icons.checkroom_rounded, color: kit.tint),
+              title: Text(kit.label),
+              subtitle: Text(kit.requiredStreak == 0 ? 'Disponible'
+                  : 'Série de ${kit.requiredStreak} buts pour le débloquer'),
+              trailing: Icon(
+                kit == _career.kit ? Icons.check_circle_rounded
+                    : best >= kit.requiredStreak ? Icons.chevron_right : Icons.lock_outline,
+                color: kit == _career.kit ? _blue : Colors.white54,
+              ),
+              onTap: best < kit.requiredStreak || _loadingArt ? null : () {
+                setState(() => _career.kit = kit);
+                unawaited(_saveCareer());
+                Navigator.of(sheet).pop();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('${kit.label} équipé')),
+                );
+              },
+            ),
+        ];
+      case _HubPanel.guide:
+        const tips = [
+          ('Vise', 'Touche la cage pour choisir ta cible. Regarde où se place le gardien.'),
+          ('Frappe dans le jaune', 'Appuie sur Frapper lorsque le curseur est dans la zone jaune. '
+              'Jauge trop basse : à côté. Jauge trop haute : au-dessus.'),
+          ('Enchaîne', 'Chaque but prolonge la série. Un arrêt ou un hors-cadre la termine. '
+              'La zone jaune rétrécit à mesure que tu marques.'),
+        ];
+        return [
+          for (final (i, tip) in tips.indexed)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: CircleAvatar(child: Text('${i + 1}')),
+              title: Text(tip.$1),
+              subtitle: Text(tip.$2),
+            ),
+        ];
+      case _HubPanel.stats:
+        final attempts = _career.attempts;
+        final accuracy = attempts == 0 ? 0 : (_career.goals * 100 / attempts).round();
+        return [
+          _DuelStat(icon: Icons.sports_soccer, label: 'BUTS MARQUÉS', value: '${_career.goals}'),
+          const SizedBox(height: 8),
+          _DuelStat(icon: Icons.gps_fixed, label: 'TAUX DE BUTS',
+              value: '$accuracy % · $attempts tirs'),
+          const SizedBox(height: 8),
+          _DuelStat(icon: Icons.bolt, label: 'SÉRIES TERMINÉES', value: '${_career.series}'),
+          const SizedBox(height: 8),
+          for (final team in _Camp.values) ...[
+            _DuelStat(icon: Icons.emoji_events_rounded, label: team.label.toUpperCase(),
+              value: '${_records[team] ?? 0} buts · ${_pointRecords[team] ?? 0} pts'),
+            const SizedBox(height: 8),
+          ],
+        ];
+    }
+  }
+
   void _shoot() {
     if (_shooting || _done || !_field.hasAim || _intro) return;
     setState(() => _shooting = true);
@@ -284,6 +472,9 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       appBar: AppBar(
         backgroundColor: _navy,
         title: const Text('Le Duel des Twiix'),
+        leading: _camp != null || _showSelection
+            ? BackButton(onPressed: _backToHub)
+            : null,
         actions: [
           IconButton(
             onPressed: _toggleAudio,
@@ -296,7 +487,13 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
           children: [
-            if (camp == null) ...[
+            if (camp == null && !_showSelection) ...[
+              _DuelHub(
+                record: _bestStreak,
+                onPlay: _careerReady ? () => setState(() => _showSelection = true) : null,
+                onOpen: _openHubPanel,
+              ),
+            ] else if (camp == null) ...[
               const _DuelTag('RIVALITÉ • MORT SUBITE'),
               const SizedBox(height: 14),
               Text('Choisis ton camp', style: _display(34)),
@@ -389,6 +586,12 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
                   ),
                 ),
               if (done) ...[
+                if (_field.timingMiss)
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 9),
+                    child: Text('Timing raté : le ballon sort du cadre.',
+                      style: TextStyle(color: Color(0xFFFFD27E))),
+                  ),
                 Text(
                   'FIN DE SÉRIE · $_streak ${_streak == 1 ? 'BUT' : 'BUTS'}',
                   style: _display(25, color: camp.color),
@@ -402,7 +605,10 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
                 TextButton(
                   onPressed: () {
                     _ticker.stop();
-                    setState(() => _camp = null);
+                    setState(() {
+                      _camp = null;
+                      _showSelection = true;
+                    });
                     _syncMusic();
                   },
                   child: const Text('Changer de camp'),
@@ -442,6 +648,209 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       ),
     );
   }
+}
+
+enum _HubPanel {
+  ranking('Classement', Icons.leaderboard_rounded),
+  badges('Badges', Icons.workspace_premium_outlined),
+  wardrobe('Vestiaire', Icons.checkroom_rounded),
+  guide('Tuto', Icons.sports_esports_outlined),
+  stats('Stats', Icons.query_stats_rounded);
+  const _HubPanel(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
+
+enum _DuelKit {
+  original('Maillot original', Color(0xFF7A879C), 0),
+  electric('Nuit électrique', Color(0xFF22A6FD), 3),
+  gold('Or du ZIN', Color(0xFFFFC95D), 6);
+  const _DuelKit(this.label, this.tint, this.requiredStreak);
+  final String label;
+  final Color tint;
+  final int requiredStreak;
+}
+
+class _DuelRun {
+  const _DuelRun(this.camp, this.streak, this.points);
+  final _Camp camp;
+  final int streak;
+  final int points;
+  List<Object> toJson() => [camp.name, streak, points];
+}
+
+class _DuelCareer {
+  static const key = 'twiix_duel_career_v1';
+  final runs = <_DuelRun>[];
+  int attempts = 0;
+  int goals = 0;
+  int series = 0;
+  _DuelKit kit = _DuelKit.original;
+
+  void track(_Camp camp, _Result result, int streak, int points) {
+    attempts++;
+    if (result == _Result.goal) {
+      goals++;
+    } else {
+      series++;
+      if (streak == 0) return;
+      runs.add(_DuelRun(camp, streak, points));
+      runs.sort((a, b) {
+        final byGoals = b.streak.compareTo(a.streak);
+        return byGoals != 0 ? byGoals : b.points.compareTo(a.points);
+      });
+      if (runs.length > 10) runs.removeLast();
+    }
+  }
+
+  void restore(String? stored) {
+    if (stored == null) return;
+    try {
+      final raw = jsonDecode(stored) as Map<String, dynamic>;
+      attempts = raw['attempts'] as int? ?? 0;
+      goals = raw['goals'] as int? ?? 0;
+      series = raw['series'] as int? ?? 0;
+      kit = _DuelKit.values.firstWhere((item) => item.name == raw['kit'],
+        orElse: () => _DuelKit.original);
+      runs.clear();
+      for (final row in (raw['runs'] as List? ?? const [])) {
+        if (row is! List || row.length != 3 || row[1] is! int || row[2] is! int) continue;
+        for (final camp in _Camp.values) {
+          if (camp.name == row[0]) {
+            runs.add(_DuelRun(camp, row[1] as int, row[2] as int));
+          }
+        }
+        if (runs.length == 10) break;
+      }
+    } catch (_) {
+      // Ignore malformed local data.
+    }
+  }
+
+  String encode() => jsonEncode({
+    'attempts': attempts, 'goals': goals, 'series': series,
+    'kit': kit.name, 'runs': runs.map((run) => run.toJson()).toList(),
+  });
+}
+
+class _DuelHub extends StatelessWidget {
+  const _DuelHub({required this.record, required this.onPlay, required this.onOpen});
+  final int record;
+  final VoidCallback? onPlay;
+  final ValueChanged<_HubPanel> onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final artHeight = (MediaQuery.sizeOf(context).height * 0.42).clamp(245.0, 440.0).toDouble();
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      SizedBox(
+        height: artHeight,
+        child: TwiixPosterCard(
+          title: 'Le Duel des Twiix',
+          eyebrow: 'ARCADE  /  MORT SUBITE',
+          subtitle: 'Marseille × Paris',
+          accent: _blue,
+          visual: Image.asset('assets/images/duel_cover.webp', fit: BoxFit.cover,
+              alignment: Alignment.topCenter, excludeFromSemantics: true),
+          onTap: onPlay,
+        ),
+      ),
+      const SizedBox(height: 12),
+      Row(children: [
+        Expanded(child: _DuelStat(icon: Icons.emoji_events_rounded, label: 'RECORD',
+            value: '$record buts')),
+        const SizedBox(width: 10),
+        Expanded(child: FilledButton.icon(
+          style: FilledButton.styleFrom(backgroundColor: _blue, foregroundColor: _navy,
+              minimumSize: const Size.fromHeight(55)),
+          onPressed: onPlay, icon: const Icon(Icons.play_arrow_rounded),
+          label: const Text('JOUER'),
+        )),
+      ]),
+      const SizedBox(height: 12),
+      for (final columns in [_HubPanel.values.take(3), _HubPanel.values.skip(3)]) ...[
+        Row(children: [
+          for (final panel in columns)
+            Expanded(child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 3),
+              child: OutlinedButton(
+                onPressed: () => onOpen(panel),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 2),
+                  foregroundColor: _blue,
+                  side: BorderSide(color: _blue.withValues(alpha: 0.36)),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+                ),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(panel.icon, size: 21),
+                  const SizedBox(height: 4),
+                  Text(panel.label, textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
+                ]),
+              ),
+            )),
+        ]),
+        const SizedBox(height: 7),
+      ],
+    ]);
+  }
+}
+
+class _DuelStat extends StatelessWidget {
+  const _DuelStat({required this.icon, required this.label, required this.value});
+  final IconData icon;
+  final String label;
+  final String value;
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(color: const Color(0xFF18243A), borderRadius: BorderRadius.circular(15)),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      child: Row(children: [
+        Icon(icon, color: _blue, size: 21),
+        const SizedBox(width: 8),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(label, style: const TextStyle(fontSize: 10, letterSpacing: 1.1, color: Colors.white60)),
+          Text(value, style: _display(19)),
+        ])),
+      ]),
+    ),
+  );
+}
+
+// Prepare kit textures once. Preserve skin tones, whites and alpha.
+Future<ui.Image?> _makeKit(ui.Image source, _DuelKit kit, {required bool rear}) async {
+  final data = await source.toByteData(format: ui.ImageByteFormat.rawRgba);
+  if (data == null) return null;
+  final pixels = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes).sublist(0);
+  final cellHeight = source.height ~/ 2;
+  final cellWidth = source.width ~/ (rear ? 2 : 3);
+  for (var y = 0; y < source.height; y++) {
+    final localY = (y % cellHeight) / cellHeight;
+    if (localY < 0.25 || localY > 0.87) continue;
+    for (var x = 0; x < source.width; x++) {
+      final localX = (x % cellWidth) / cellWidth;
+      if (localX < 0.13 || localX > 0.87) continue;
+      final i = (y * source.width + x) * 4;
+      if (pixels[i + 3] < 245) continue;
+      final r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+      final hi = math.max(r, math.max(g, b));
+      final lo = math.min(r, math.min(g, b));
+      final cloth = hi - lo < 27 && hi >= 23 && hi < 100;
+      final accent = (b > 120 && b > r * 1.65) || (r > 140 && g < r * 0.32 && b < r * 0.43);
+      if (!cloth && !accent) continue;
+      final weight = accent ? 0.77 : kit == _DuelKit.gold ? 0.42 : 0.48;
+      final shade = (accent ? 0.86 : hi / 130) * pixels[i + 3];
+      final tint = kit.tint;
+      pixels[i] = _mix(r.toDouble(), tint.r * shade, weight).round();
+      pixels[i + 1] = _mix(g.toDouble(), tint.g * shade, weight).round();
+      pixels[i + 2] = _mix(b.toDouble(), tint.b * shade, weight).round();
+    }
+  }
+  final complete = Completer<ui.Image>();
+  ui.decodeImageFromPixels(pixels, source.width, source.height,
+      ui.PixelFormat.rgba8888, complete.complete);
+  return complete.future;
 }
 
 TextStyle _display(double size, {Color? color}) => TextStyle(
@@ -722,10 +1131,11 @@ class _TimingPainter extends CustomPainter {
     canvas.save();
     canvas.clipRRect(bar);
     final half = _timingWidth(attempt);
-    canvas.drawRect(Rect.fromLTWH(size.width * (0.74 - half), 0,
-      size.width * half * 2, size.height), Paint()..color = const Color(0xFFFFC964));
+    final travel = size.width - 6;
+    canvas.drawRect(Rect.fromLTWH(3 + travel * (0.74 - half), 0,
+      travel * half * 2, size.height), Paint()..color = const Color(0xFFFFC964));
     canvas.restore();
-    final x = 3 + value * (size.width - 6);
+    final x = 3 + value * travel;
     canvas.drawRRect(RRect.fromRectAndRadius(
       Rect.fromCenter(center: Offset(x, size.height / 2), width: 5, height: size.height),
       const Radius.circular(3),
@@ -805,7 +1215,7 @@ class _TouchlineReaction extends StatelessWidget {
             child: Text(
               happy ? 'Bien joué, ZIN !'
                   : result == _Result.save ? 'Il avait lu ton tir !'
-                  : 'Tout près du cadre !',
+                  : 'Hors cadre !',
               style: _display(16, color: result.color),
             ),
           ),
@@ -822,6 +1232,19 @@ class _DuelAudio {
   Future<void> _effectsQueue = Future<void>.value();
   bool _wantsMusic = false;
   bool _closed = false;
+  Future<void>? _mixReady;
+
+  Future<void> _prepareMix() => _mixReady ??= _configureMix();
+
+  Future<void> _configureMix() async {
+    final audioContext = AudioContextConfig(
+      focus: AudioContextConfigFocus.mixWithOthers,
+    ).build();
+    await Future.wait([
+      _music.setAudioContext(audioContext),
+      _effects.setAudioContext(audioContext),
+    ]);
+  }
 
   Future<void> _safely(Future<void> Function() task) async {
     try {
@@ -837,9 +1260,10 @@ class _DuelAudio {
     _musicQueue = _musicQueue.then((_) => _safely(() async {
       if (_closed || active != _wantsMusic) return;
       if (active) {
+        await _prepareMix();
         await _music.setReleaseMode(ReleaseMode.loop);
         if (!_closed && _wantsMusic) {
-          await _music.play(AssetSource('audio/duel/ambiance.m4a'), volume: 0.20);
+          await _music.play(AssetSource('audio/duel/ambiance.m4a'), volume: 0.23);
         }
       } else {
         await _music.stop();
@@ -851,6 +1275,7 @@ class _DuelAudio {
     if (_closed) return;
     _effectsQueue = _effectsQueue.then((_) => _safely(() async {
       if (_closed) return;
+      await _prepareMix();
       await _effects.stop();
       if (!_closed) {
         await _effects.play(
@@ -897,6 +1322,8 @@ class _DuelField extends ChangeNotifier {
   final art = <String, ui.Image>{};
   int shotPoints = 0;
   bool cleanStrike = false;
+  bool timingMiss = false;
+  _DuelKit kit = _DuelKit.original;
 
   int stage = 0;
   double get charge => 1 - ((clock * (1.48 + stage * 0.08)) % 2 - 1).abs();
@@ -922,6 +1349,7 @@ class _DuelField extends ChangeNotifier {
     time = 0;
     aim = null;
     feedback = null;
+    timingMiss = false;
     active = false;
     notifyListeners();
   }
@@ -938,9 +1366,20 @@ class _DuelField extends ChangeNotifier {
     final strength = charge;
     final error = strength - 0.74;
     cleanStrike = error.abs() <= _timingWidth(attempt);
-    final drift = cleanStrike ? 0.0 : (math.sin(clock * 7.23) > 0 ? 1 : -1)
-        * 49 * error.abs();
-    target = aim!.translate(drift, cleanStrike ? 0 : -64 * error);
+    timingMiss = !cleanStrike;
+    final point = aim!;
+    final missSide = point.dx < _goal.center.dx ? -1 : 1;
+    if (timingMiss && error > 0) {
+      target = Offset(point.dx.clamp(_goal.left, _goal.right).toDouble(),
+          _goal.top - 18 - error * 45);
+    } else if (timingMiss) {
+      target = Offset(
+        missSide < 0 ? _goal.left - 18 : _goal.right + 18,
+        point.dy.clamp(_goal.top + 14, _goal.bottom - 10).toDouble(),
+      );
+    } else {
+      target = point;
+    }
     fromX = roamingX;
     final dx = target.dx - fromX;
     diveSide = dx >= 0 ? 1 : -1;
@@ -953,7 +1392,7 @@ class _DuelField extends ChangeNotifier {
       height: 77.0 + attempt * 2.6 + (cleanStrike ? 0 : 14),
     );
     final mouth = _goal.deflate(6);
-    outcome = !mouth.contains(target) ? _Result.miss
+    outcome = timingMiss || !mouth.contains(target) ? _Result.miss
         : band.contains(target) ? _Result.save
         : _Result.goal;
     final edge = math.min(
@@ -1158,7 +1597,9 @@ class _DuelPainter extends CustomPainter {
     double lean = 0,
     bool flipped = false,
   }) {
-    final image = field.art[player.atlas];
+    final image = player == field.camp
+        ? field.art['${player.atlas}-${field.kit.name}'] ?? field.art[player.atlas]
+        : field.art[player.atlas];
     if (image == null) return false;
     final cell = _atlasCell(image, frame);
     final width = height * cell.width / cell.height;
@@ -1223,7 +1664,7 @@ class _DuelPainter extends CustomPainter {
     final y = _mix(307, 276, step)
         - math.sin(step * math.pi) * stride.abs() * 7;
     _oval(c, Offset(x, y + 24), 42, 9, const Color(0x55091D1B));
-    final rear = field.art['rear'];
+    final rear = field.art['rear-${field.kit.name}'] ?? field.art['rear'];
     if (rear != null && (!field.active || t < 0.37)) {
       final w = rear.width / 2;
       final h = rear.height / 2;
