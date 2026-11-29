@@ -20,6 +20,7 @@ import 'package:flame/game.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'mascotte_run_game.dart';
+import 'twiix_duel_game.dart';
 
 
 Future<void> activateLiveReminder(
@@ -1095,7 +1096,7 @@ class _ShellState extends State<Shell> {
     return ListenableBuilder(
       listenable: widget.state,
       builder: (context, _) {
-          final pages = [HomePage(state: widget.state, onNavigate: (i) => setState(() => index = i)), LivesPage(state: widget.state), ChallengesPage(state: widget.state), DonorsPage(state: widget.state), MascotteRunPage(), ProfilePage(state: widget.state)];
+          final pages = [HomePage(state: widget.state, onNavigate: (i) => setState(() => index = i)), LivesPage(state: widget.state), ChallengesPage(state: widget.state), DonorsPage(state: widget.state), const TwiixArcadePage(), ProfilePage(state: widget.state)];
         return Scaffold(
           body: SafeArea(child: IndexedStack(index: index, children: pages)),
           bottomNavigationBar: NavigationBar(
@@ -6390,6 +6391,61 @@ Future<void> _manageLivesDialog(BuildContext context, TwiixState state) async {
           child: const Text('Fermer'),
         ),
       ],
+    ),
+  );
+}
+
+class TwiixArcadePage extends StatelessWidget {
+  const TwiixArcadePage({super.key});
+
+  @override
+  Widget build(BuildContext context) => PageFrame(
+    title: 'Arcade Les Twiix',
+    children: [
+      const Text(
+        'Choisis ton terrain de jeu.',
+        style: TextStyle(color: Colors.white70),
+      ),
+      const SizedBox(height: 16),
+      _arcadeCard(
+        context,
+        title: 'La Mascotte Run',
+        subtitle: 'Course, obstacles et records',
+        icon: Icons.pets_rounded,
+        color: pink,
+        page: const MascotteRunPage(),
+      ),
+      const SizedBox(height: 12),
+      _arcadeCard(
+        context,
+        title: 'Le Duel des Twiix',
+        subtitle: 'Marseille × Paris · 5 tirs au but',
+        icon: Icons.sports_soccer,
+        color: const Color(0xFF49CFFF),
+        page: const TwiixDuelPage(),
+      ),
+    ],
+  );
+
+  Widget _arcadeCard(
+    BuildContext context, {
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Color color,
+    required Widget page,
+  }) => Card(
+    color: color.withValues(alpha: 0.12),
+    clipBehavior: Clip.antiAlias,
+    child: ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+      leading: Icon(icon, color: color, size: 29),
+      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w900)),
+      subtitle: Text(subtitle),
+      trailing: Icon(Icons.play_arrow_rounded, color: color),
+      onTap: () => Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => page),
+      ),
     ),
   );
 }
