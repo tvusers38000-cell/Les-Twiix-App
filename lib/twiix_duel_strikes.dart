@@ -1,82 +1,56 @@
 import 'dart:math' as math;
 
-/// The timing window and movement of each shot, shared by the gauge and play.
+import 'twiix_duel_minigames.dart';
+
+/// Shot trajectory and outcome rules shared by the controls and the field.
 enum DuelStrike {
-  normal('Normal', 'Frappe équilibrée.', 0.74, 1.00, 1.00, 0.53, 0.53),
-  panenka(
-    'Panenka',
-    'Pique le ballon au-dessus du gardien. Vise haut.',
-    0.56,
-    0.78,
-    0.95,
-    0.45,
-    0.91,
+  normal(
+    'Normal',
+    'Appuie sur Frapper quand le curseur est dans le jaune.',
+    0.53,
+    0.53,
   ),
+  panenka('Panenka', 'Vise haut, feinte puis tire au signal.', 0.45, 0.91),
   power(
     'Puissant',
-    'Une frappe éclair. La fenêtre est plus étroite.',
-    0.83,
-    0.67,
-    1.21,
+    'Maintiens pour charger et relâche dans le jaune.',
     0.65,
     0.28,
   ),
   curl(
     'Enroulée',
-    'Contourne le gardien en visant un côté.',
-    0.69,
-    0.76,
-    1.10,
+    'Vise un côté puis trace la courbe dans les 4 anneaux.',
     0.51,
     0.66,
   ),
-  superShot(
-    'Super frappe',
-    'But garanti. Consomme les 5 charges.',
-    0.74,
-    1.00,
-    1.00,
-    0.95,
-    0.37,
-  );
+  superShot('Super frappe', 'But garanti. Consomme les 5 charges.', 0.95, 0.37);
 
-  const DuelStrike(
-    this.label,
-    this.hint,
-    this.center,
-    this.precision,
-    this.speed,
-    this.kickAt,
-    this.flightDuration,
-  );
+  const DuelStrike(this.label, this.hint, this.kickAt, this.flightDuration);
   final String label;
   final String hint;
-  final double center;
-  final double precision;
-  final double speed;
   final double kickAt;
   final double flightDuration;
   double get arrival => kickAt + flightDuration;
 
   bool get isOptional => this != normal && this != superShot;
 
-  double timingHalfWidth(int stage) =>
-      math.max(0.047, 0.116 - stage * 0.010) * precision;
+  static const timingCenter = 0.68;
+
+  double timingHalfWidth(int stage) => 0.168 - duelDifficulty(stage) * 0.096;
 
   double chargeAt(double clock, int stage) =>
-      1 - ((clock * (1.48 + stage * 0.08) * speed) % 2 - 1).abs();
+      1 - ((clock * (1.35 + duelDifficulty(stage) * 0.53)) % 2 - 1).abs();
 
   bool hitsWindow(double charge, int stage) =>
-      (charge - center).abs() <= timingHalfWidth(stage);
+      (charge - timingCenter).abs() <= timingHalfWidth(stage);
 
   DuelStrikeResult resolve({
-    required double charge,
-    required int stage,
+    required bool clean,
     required bool onTarget,
     required bool covered,
   }) {
     if (this == superShot) return DuelStrikeResult.goal;
-    if (!onTarget || !hitsWindow(charge, stage)) return DuelStrikeResult.miss;
+    if (!onTarget || !clean) return DuelStrikeResult.miss;
     return covered ? DuelStrikeResult.save : DuelStrikeResult.goal;
   }
 

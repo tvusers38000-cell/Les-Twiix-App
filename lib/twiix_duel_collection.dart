@@ -9,12 +9,14 @@ class _DuelWardrobePage extends StatefulWidget {
     required this.selected,
     required this.bestStreak,
     required this.progress,
+    required this.unlocked,
     required this.onEquip,
   });
 
   final Map<_Camp, _DuelKit> selected;
   final int bestStreak;
   final Map<_DuelKit, int> progress;
+  final Set<_DuelKit> unlocked;
   final Future<void> Function(_Camp, _DuelKit) onEquip;
 
   @override
@@ -119,6 +121,7 @@ class _DuelWardrobePageState extends State<_DuelWardrobePage> {
                   camp: _camp,
                   progress: widget.progress[kit] ?? 0,
                   equipped: _selected[_camp] == kit,
+                  unlocked: widget.unlocked.contains(kit),
                   busy: _equipping,
                   onEquip: () => unawaited(_equip(kit)),
                 );
@@ -179,6 +182,7 @@ class _DuelWardrobeCard extends StatelessWidget {
     required this.camp,
     required this.progress,
     required this.equipped,
+    required this.unlocked,
     required this.busy,
     required this.onEquip,
   });
@@ -186,12 +190,12 @@ class _DuelWardrobeCard extends StatelessWidget {
   final _Camp camp;
   final int progress;
   final bool equipped;
+  final bool unlocked;
   final bool busy;
   final VoidCallback onEquip;
 
   @override
   Widget build(BuildContext context) {
-    final unlocked = progress >= kit.requirement;
     final radius = BorderRadius.circular(20);
     final accent = equipped ? _collectionPink : kit.tint;
 
@@ -353,35 +357,40 @@ class _DuelFrontPreview extends StatelessWidget {
 enum _DuelBadge {
   first(
     'Premier ZIN',
-    'Marque ton premier but',
+    'Marque 5 buts au total',
+    5,
     1,
     Icons.sports_soccer_rounded,
     Color(0xFFC87A47),
   ),
   hatTrick(
     'Triplé',
-    'Marque 3 buts de suite',
+    'Réussis un triplé avec chacun des deux camps',
+    3,
     3,
     Icons.bolt_rounded,
     Color(0xFFB9D5EB),
   ),
   wall(
     'Mur fissuré',
-    'Marque 6 buts de suite',
+    'Marque 9 buts de suite',
+    9,
     6,
     Icons.shield_outlined,
     Color(0xFFFFC761),
   ),
   legend(
     'Légende du Duel',
-    'Marque 10 buts de suite',
+    'Marque 18 buts de suite',
+    18,
     10,
     Icons.emoji_events_rounded,
     Color(0xFFF6AFFE),
   ),
   cool(
     'Sang-froid',
-    'Marque 20 buts au total',
+    'Marque 75 buts au total',
+    75,
     20,
     Icons.track_changes_rounded,
     Color(0xFF69F3E4),
@@ -391,28 +400,25 @@ enum _DuelBadge {
     this.label,
     this.challenge,
     this.goal,
+    this.legacyGoal,
     this.icon,
     this.light,
   );
   final String label;
   final String challenge;
   final int goal;
+  final int legacyGoal;
   final IconData icon;
   final Color light;
 }
 
 class _DuelBadgesPage extends StatelessWidget {
-  const _DuelBadgesPage({required this.bestStreak, required this.goals});
-  final int bestStreak;
-  final int goals;
+  const _DuelBadgesPage({required this.progress, required this.unlocked});
+  final Map<_DuelBadge, int> progress;
+  final Set<_DuelBadge> unlocked;
 
   @override
   Widget build(BuildContext context) {
-    int progress(_DuelBadge badge) =>
-        badge == _DuelBadge.cool ? goals : bestStreak;
-    final unlocked = _DuelBadge.values
-        .where((badge) => progress(badge) >= badge.goal)
-        .length;
     return Scaffold(
       backgroundColor: _collectionBackground,
       appBar: AppBar(
@@ -430,7 +436,7 @@ class _DuelBadgesPage extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(0, 2, 0, 14),
                 child: Center(
                   child: Text(
-                    '$unlocked / ${_DuelBadge.values.length} badges débloqués',
+                    '${unlocked.length} / ${_DuelBadge.values.length} badges débloqués',
                     style: const TextStyle(
                       color: Colors.white60,
                       fontWeight: FontWeight.w700,
@@ -442,7 +448,10 @@ class _DuelBadgesPage extends StatelessWidget {
             final badge = _DuelBadge.values[index - 1];
             return Padding(
               padding: const EdgeInsets.only(bottom: 16),
-              child: _DuelBadgeCard(badge: badge, progress: progress(badge)),
+              child: _DuelBadgeCard(
+                badge: badge, progress: progress[badge] ?? 0,
+                unlocked: unlocked.contains(badge),
+              ),
             );
           },
         ),
@@ -452,14 +461,14 @@ class _DuelBadgesPage extends StatelessWidget {
 }
 
 class _DuelBadgeCard extends StatelessWidget {
-  const _DuelBadgeCard({required this.badge, required this.progress});
+  const _DuelBadgeCard({required this.badge, required this.progress, required this.unlocked});
   final _DuelBadge badge;
   final int progress;
+  final bool unlocked;
 
   @override
   Widget build(BuildContext context) {
-    final unlocked = progress >= badge.goal;
-    final current = progress.clamp(0, badge.goal).toInt();
+    final current = unlocked ? badge.goal : progress.clamp(0, badge.goal).toInt();
     final accent = unlocked ? _collectionPink : badge.light;
     final radius = BorderRadius.circular(21);
     return DecoratedBox(
@@ -555,7 +564,9 @@ class _DuelBadgeCard extends StatelessWidget {
                     Text(
                       unlocked
                           ? 'Objectif atteint'
-                          : '$current / ${badge.goal} ${badge.goal == 1 ? 'but' : 'buts'}',
+                          : badge == _DuelBadge.hatTrick
+                              ? '$current / ${badge.goal} buts dans le camp le moins avancé'
+                              : '$current / ${badge.goal} buts',
                       style: TextStyle(
                         color: accent,
                         fontWeight: FontWeight.w900,

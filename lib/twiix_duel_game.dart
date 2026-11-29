@@ -6,6 +6,8 @@ import 'dart:ui' as ui;
 // Keep compatibility with Flutter versions that bundle Material.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -13,9 +15,11 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'twiix_duel_leaderboard.dart';
+import 'twiix_duel_minigames.dart';
 import 'twiix_duel_strikes.dart';
 
 part 'twiix_duel_collection.dart';
+part 'twiix_duel_shot_controls.dart';
 
 const _blue = Color(0xFF49CFFF);
 const _red = Color(0xFFFF4A82);
@@ -79,7 +83,6 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
   bool _foreground = true;
   bool _soundPreferenceChanged = false;
   bool get _done => _lastResult != null && _lastResult != _Result.goal;
-  int get _stage => math.min(_streak, 8);
   final _pointRecords = <_Camp, int>{};
   int _points = 0;
   int _streak = 0;
@@ -206,7 +209,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
 
   Future<void> _equipKit(_Camp camp, _DuelKit kit) async {
     if (_loadingArt || !kit.allows(camp) || kit == _career.kitFor(camp)
-        || _kitProgress(kit) < kit.requirement) return;
+        || !_kitUnlocked(kit)) return;
     setState(() {
       _career.equipped[camp] = kit;
       _loadingArt = true;
@@ -227,6 +230,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       final prefs = await SharedPreferences.getInstance();
       if (!mounted) return;
       _prefs = prefs;
+      var migrated = false;
       setState(() {
         _career.restore(prefs.getString(_DuelCareer.key));
         if (!_soundPreferenceChanged) {
@@ -241,7 +245,12 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
             prefs.getInt(camp.recordKey) ?? 0,
           );
         }
+        migrated = _career.retainEarnedRewards(
+          kitProgress: _kitProgress,
+          bestStreak: _bestStreak,
+        );
       });
+      if (migrated) await _saveCareer();
       _syncMusic();
     } catch (_) {
       // A local storage failure should not interrupt the match.
@@ -354,6 +363,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
     _previous = null;
     if (!_foreground) {
       _audio.stopEffect();
+      _field.cancelChallenge();
     } else {
       unawaited(_syncLeaderboard());
     }
@@ -401,6 +411,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
           selected: {for (final camp in _Camp.values) camp: _career.kitFor(camp)},
           bestStreak: _bestStreak,
           progress: {for (final kit in _DuelKit.values) kit: _kitProgress(kit)},
+          unlocked: _DuelKit.values.where(_kitUnlocked).toSet(),
           onEquip: _equipKit,
         )),
       );
@@ -410,8 +421,8 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       if (!_careerReady) return;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(builder: (_) => _DuelBadgesPage(
-          bestStreak: _bestStreak,
-          goals: _career.goals,
+          progress: {for (final badge in _DuelBadge.values) badge: _badgeProgress(badge)},
+          unlocked: _DuelBadge.values.where(_badgeUnlocked).toSet(),
         )),
       );
       return;
@@ -504,14 +515,16 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       case _HubPanel.guide:
         const tips = [
           ('Vise', 'Touche la cage pour choisir ta cible. Regarde où se place le gardien.'),
-          ('Frappe dans le jaune', 'Appuie sur Frapper lorsque le curseur est dans la zone jaune. '
-              'Jauge trop basse : à côté. Jauge trop haute : au-dessus.'),
-          ('Varie tes frappes', 'Choisis Normal, Panenka, Puissant ou Enroulée avant de tirer. '
-              'Chaque style a sa propre zone jaune.'),
+          ('Tir normal', 'Appuie sur Frapper quand le curseur traverse le jaune. '
+              'Trop bas : à côté. Trop haut : au-dessus.'),
+          ('Panenka', 'Vise haut, appuie sur Feinter puis tire dès que le signal passe au vert.'),
+          ('Tir puissant', 'Maintiens le bouton pour remplir la jauge. Relâche dans le jaune.'),
+          ('Frappe enroulée', 'Vise un côté, puis fais glisser ton doigt de l’anneau 1 au 4, '
+              'dans l’ordre et sans le lever. Relâche pour tirer.'),
           ('Charge la super frappe', 'Marque 5 buts avec les frappes spéciales, même sur plusieurs '
               'parties. La super frappe garantit un but et vide la jauge.'),
           ('Enchaîne', 'Chaque but prolonge la série. Un arrêt ou un hors-cadre la termine. '
-              'La zone jaune rétrécit à mesure que tu marques.'),
+              'La difficulté monte progressivement au fil de la série.'),
         ];
         return [
           for (final (i, tip) in tips.indexed)
@@ -553,12 +566,24 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
     _DuelKit.captain => _career.strikes.goals(DuelStrike.superShot),
   };
 
+  bool _kitUnlocked(_DuelKit kit) =>
+      _career.retainedKits.contains(kit) || _kitProgress(kit) >= kit.requirement;
+
+  int _badgeProgress(_DuelBadge badge) => switch (badge) {
+    _DuelBadge.first || _DuelBadge.cool => _career.goals,
+    _DuelBadge.hatTrick => math.min(_records[_Camp.marseille] ?? 0, _records[_Camp.paris] ?? 0),
+    _ => _bestStreak,
+  };
+
+  bool _badgeUnlocked(_DuelBadge badge) =>
+      _career.retainedBadges.contains(badge) || _badgeProgress(badge) >= badge.goal;
+
   void _shoot({bool superShot = false}) {
     if (_shooting || _done || _intro || (!superShot && !_field.hasAim)) return;
     if (superShot && !_career.strikes.consume()) return;
     setState(() => _shooting = true);
     if (superShot) unawaited(_saveCareer());
-    _field.shoot(_stage, superShot ? DuelStrike.superShot : _field.selectedStrike);
+    _field.shoot(superShot ? DuelStrike.superShot : _field.selectedStrike);
   }
 
   @override
@@ -695,10 +720,14 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
                 ),
               if (done) ...[
                 if (_field.timingMiss)
-                  const Padding(
-                    padding: EdgeInsets.only(bottom: 9),
-                    child: Text('Timing raté : le ballon sort du cadre.',
-                      style: TextStyle(color: Color(0xFFFFD27E))),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 9),
+                    child: Text(switch (_field.lastStrike) {
+                      DuelStrike.panenka => 'Signal manqué : la Panenka sort du cadre.',
+                      DuelStrike.power => 'Charge hors zone : le ballon sort du cadre.',
+                      DuelStrike.curl => 'Courbe incomplète : le ballon sort du cadre.',
+                      _ => 'Timing raté : le ballon sort du cadre.',
+                    }, style: const TextStyle(color: Color(0xFFFFD27E))),
                   ),
                 Text(
                   'FIN DE SÉRIE · $_streak ${_streak == 1 ? 'BUT' : 'BUTS'}',
@@ -725,7 +754,6 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
                 _DuelStrikeControls(
                   field: _field,
                   camp: camp,
-                  stage: _stage,
                   progress: _career.strikes,
                   shooting: _shooting,
                   last: last,
@@ -755,22 +783,23 @@ enum _HubPanel {
 }
 
 enum _DuelKit {
-  original('Maillot original', Color(0xFF7A879C), 'Le noir signature Twiix.', '', 0, Icons.checkroom_rounded),
-  electric('Nuit électrique', Color(0xFF22A6FD), 'Maillot cyan, éclair violet et short cobalt.', 'Série de 3 buts', 3, Icons.bolt_rounded),
-  gold('Or du ZIN', Color(0xFFFFC95D), 'Maillot doré, manches ivoire et short bordeaux.', 'Série de 6 buts', 6, Icons.emoji_events_rounded),
-  mistral('Mistral', Color(0xFF9CE6FF), 'Blanc, bleu ciel et vagues du Vieux-Port.', 'Série de 5 buts avec Marseille', 5, Icons.waves_rounded),
-  minuit('Minuit Rouge', Color(0xFFFF5075), 'Bleu nuit et géométrie rouge.', 'Série de 5 buts avec Paris', 5, Icons.nightlight_round),
-  gala('Gala des Twiix', Color(0xFFE8C5A1), 'Smoking noir et cravate satinée.', 'Buts sur panenka', 5, Icons.star_outline_rounded),
-  gnomi('Gnomi FC', Color(0xFFEABB83), 'Combinaison à oreilles et petite queue.', 'Buts enroulés', 10, Icons.pets_rounded),
-  cyber('ZIN-2093', Color(0xFF53FFE2), 'Armure graphite et circuits lumineux.', 'Buts sur tir puissant', 8, Icons.memory_rounded),
-  captain('Captain ZIN', Color(0xFFFFC64F), 'Cape rouge et emblème doré.', 'Buts sur super frappe', 3, Icons.shield_rounded);
+  original('Maillot original', Color(0xFF7A879C), 'Le noir signature Twiix.', '', 0, 0, Icons.checkroom_rounded),
+  electric('Nuit électrique', Color(0xFF22A6FD), 'Maillot cyan, éclair violet et short cobalt.', 'Série de 5 buts', 5, 3, Icons.bolt_rounded),
+  gold('Or du ZIN', Color(0xFFFFC95D), 'Maillot doré, manches ivoire et short bordeaux.', 'Série de 12 buts', 12, 6, Icons.emoji_events_rounded),
+  mistral('Mistral', Color(0xFF9CE6FF), 'Blanc, bleu ciel et vagues du Vieux-Port.', 'Série de 9 buts avec Marseille', 9, 5, Icons.waves_rounded),
+  minuit('Minuit Rouge', Color(0xFFFF5075), 'Bleu nuit et géométrie rouge.', 'Série de 9 buts avec Paris', 9, 5, Icons.nightlight_round),
+  gala('Gala des Twiix', Color(0xFFE8C5A1), 'Smoking noir et cravate satinée.', 'Buts sur Panenka', 15, 5, Icons.star_outline_rounded),
+  gnomi('Gnomi FC', Color(0xFFEABB83), 'Combinaison à oreilles et petite queue.', 'Buts enroulés', 25, 10, Icons.pets_rounded),
+  cyber('ZIN-2093', Color(0xFF53FFE2), 'Armure graphite et circuits lumineux.', 'Buts sur tir puissant', 20, 8, Icons.memory_rounded),
+  captain('Captain ZIN', Color(0xFFFFC64F), 'Cape rouge et emblème doré.', 'Buts sur super frappe', 10, 3, Icons.shield_rounded);
 
-  const _DuelKit(this.label, this.tint, this.description, this.challenge, this.requirement, this.icon);
+  const _DuelKit(this.label, this.tint, this.description, this.challenge, this.requirement, this.legacyRequirement, this.icon);
   final String label;
   final Color tint;
   final String description;
   final String challenge;
   final int requirement;
+  final int legacyRequirement;
   final IconData icon;
   bool allows(_Camp camp) => switch (this) {
     mistral => camp == _Camp.marseille,
@@ -873,6 +902,28 @@ class _DuelCareer {
   int series = 0;
   final equipped = <_Camp, _DuelKit>{};
 
+  final retainedKits = <_DuelKit>{};
+  final retainedBadges = <_DuelBadge>{};
+  bool _rewardProgressionMigrated = false;
+
+  bool retainEarnedRewards({
+    required int Function(_DuelKit) kitProgress,
+    required int bestStreak,
+  }) {
+    if (_rewardProgressionMigrated) return false;
+    // Any existing outfit remains selectable, including ones earned but
+    // never equipped. Apply the new thresholds only to remaining rewards.
+    retainedKits.addAll(equipped.values);
+    retainedKits.addAll(_DuelKit.values.where(
+      (kit) => kit != _DuelKit.original && kitProgress(kit) >= kit.legacyRequirement,
+    ));
+    retainedBadges.addAll(_DuelBadge.values.where(
+      (badge) => (badge == _DuelBadge.cool ? goals : bestStreak) >= badge.legacyGoal,
+    ));
+    _rewardProgressionMigrated = true;
+    return true;
+  }
+
   _DuelKit kitFor(_Camp camp) {
     final selected = equipped[camp] ?? _DuelKit.original;
     return selected.allows(camp) ? selected : _DuelKit.original;
@@ -902,6 +953,17 @@ class _DuelCareer {
       goals = raw['goals'] as int? ?? 0;
       series = raw['series'] as int? ?? 0;
       strikes.restore(raw['specialCharge'], raw['styleGoals']);
+      final earnedKits = raw['retainedKits'];
+      final earnedBadges = raw['retainedBadges'];
+      retainedKits.clear();
+      retainedBadges.clear();
+      if (earnedKits is List) {
+        retainedKits.addAll(_DuelKit.values.where((kit) => earnedKits.contains(kit.name)));
+      }
+      if (earnedBadges is List) {
+        retainedBadges.addAll(_DuelBadge.values.where((badge) => earnedBadges.contains(badge.name)));
+      }
+      _rewardProgressionMigrated = raw['rewardProgressionMigrated'] == true;
       final saved = raw['kits'];
       equipped.clear();
       for (final camp in _Camp.values) {
@@ -927,6 +989,9 @@ class _DuelCareer {
 
   String encode() => jsonEncode({
     'attempts': attempts, 'goals': goals, 'series': series,
+    'rewardProgressionMigrated': _rewardProgressionMigrated,
+    'retainedKits': retainedKits.map((kit) => kit.name).toList(),
+    'retainedBadges': retainedBadges.map((badge) => badge.name).toList(),
     'specialCharge': strikes.charge, 'styleGoals': strikes.encodeGoals(),
     'kits': {for (final camp in _Camp.values) camp.name: kitFor(camp).name},
     'runs': runs.map((run) => run.toJson()).toList(),
@@ -1375,14 +1440,13 @@ extension on DuelStrike {
 
 class _DuelStrikeControls extends StatelessWidget {
   const _DuelStrikeControls({
-    required this.field, required this.camp, required this.stage,
+    required this.field, required this.camp,
     required this.progress, required this.shooting, required this.last,
     required this.shotNumber, required this.onSelect,
     required this.onShoot, required this.onSuper,
   });
   final _DuelField field;
   final _Camp camp;
-  final int stage;
   final DuelStrikeProgress progress;
   final bool shooting;
   final _Result? last;
@@ -1436,24 +1500,20 @@ class _DuelStrikeControls extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         if (field.hasAim && !shooting)
-          AnimatedBuilder(
-            animation: field,
-            builder: (context, _) => CustomPaint(
-              painter: _TimingPainter(field.charge, stage, strike),
-              child: const SizedBox(height: 16, width: double.infinity),
-            ),
+          _DuelShotControl(
+            key: ValueKey(strike),
+            field: field,
+            strike: strike,
+            color: camp.color,
+            shotNumber: shotNumber,
+            onShoot: onShoot,
+          )
+        else
+          FilledButton.icon(
+            onPressed: null,
+            icon: Icon(strike.icon),
+            label: Text('Frapper · Tir $shotNumber'),
           ),
-        const SizedBox(height: 5),
-        FilledButton.icon(
-          style: FilledButton.styleFrom(
-            backgroundColor: camp.color,
-            foregroundColor: _navy,
-            minimumSize: const Size.fromHeight(46),
-          ),
-          onPressed: !shooting && field.hasAim ? onShoot : null,
-          icon: Icon(strike.icon),
-          label: Text('Frapper · Tir $shotNumber'),
-        ),
         const SizedBox(height: 5),
         Row(
           children: [
@@ -1484,38 +1544,6 @@ class _DuelStrikeControls extends StatelessWidget {
       ],
     );
   }
-}
-
-class _TimingPainter extends CustomPainter {
-  const _TimingPainter(this.value, this.attempt, this.strike);
-  final double value;
-  final int attempt;
-  final DuelStrike strike;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final bar = RRect.fromRectAndRadius(
-      Rect.fromLTWH(0, 3, size.width, size.height - 6),
-      const Radius.circular(7),
-    );
-    canvas.drawRRect(bar, Paint()..color = const Color(0xFF29354A));
-    canvas.save();
-    canvas.clipRRect(bar);
-    final half = strike.timingHalfWidth(attempt);
-    final travel = size.width - 6;
-    canvas.drawRect(Rect.fromLTWH(3 + travel * (strike.center - half), 0,
-      travel * half * 2, size.height), Paint()..color = const Color(0xFFFFC964));
-    canvas.restore();
-    final x = 3 + value * travel;
-    canvas.drawRRect(RRect.fromRectAndRadius(
-      Rect.fromCenter(center: Offset(x, size.height / 2), width: 5, height: size.height),
-      const Radius.circular(3),
-    ), Paint()..color = Colors.white);
-  }
-
-  @override
-  bool shouldRepaint(covariant _TimingPainter oldDelegate) =>
-      value != oldDelegate.value || attempt != oldDelegate.attempt || strike != oldDelegate.strike;
 }
 
 class _DuelTag extends StatelessWidget {
@@ -1701,13 +1729,48 @@ class _DuelField extends ChangeNotifier {
   int stage = 0;
   double timingClock = 0;
   double curlDirection = 1;
-  double get charge => selectedStrike.chargeAt(timingClock, stage);
+  double get charge => DuelStrike.normal.chargeAt(timingClock, stage);
+  final lob = DuelLobChallenge();
+  final power = DuelPowerChallenge();
+  final curl = DuelCurlChallenge();
+  final _random = math.Random();
+  double variation = 0.5;
+  DuelLobSignal get lobSignal => lob.signal(stage, variation);
+  double get curlRouteDirection => (aim?.dx ?? _goal.center.dx) < _goal.center.dx ? 1 : -1;
+  List<math.Point<double>> get curlGates => curl.gates(curlRouteDirection, variation);
+
+  void cancelChallenge() {
+    lob.reset();
+    power.reset();
+    curl.reset();
+    notifyListeners();
+  }
+
+  void feint() {
+    lob.start();
+    notifyListeners();
+  }
+
+  void beginPower() {
+    power.start();
+    notifyListeners();
+  }
+
+  void beginCurl(math.Point<double> point) {
+    curl.start(point, curlGates, stage);
+    notifyListeners();
+  }
+
+  void moveCurl(math.Point<double> point) {
+    curl.move(point, curlGates, stage);
+    notifyListeners();
+  }
 
   void selectStrike(DuelStrike strike) {
     if (active || strike == selectedStrike || strike == DuelStrike.superShot) return;
     selectedStrike = strike;
     timingClock = 0;
-    notifyListeners();
+    cancelChallenge();
   }
   void refresh() => notifyListeners();
 
@@ -1720,7 +1783,9 @@ class _DuelField extends ChangeNotifier {
   }
 
   bool get hasAim => aim != null;
-  double get roamingX => 180 + 65 * math.sin(clock * 2.55) + 11 * math.sin(clock * 5.6);
+  double get roamingX =>
+      180 + 65 * math.sin(clock * 2.55) + 11 * math.sin(clock * 5.6)
+      + lob.feintShift * curlRouteDirection * 16;
   double get flight => _unit((time - kickAt) / (arrival - kickAt));
   double get dive {
     final start = kickAt + (lastStrike == DuelStrike.panenka ? 0.04 : 0.09);
@@ -1738,25 +1803,37 @@ class _DuelField extends ChangeNotifier {
     feedback = null;
     timingMiss = false;
     active = false;
-    notifyListeners();
+    variation = _random.nextDouble();
+    cancelChallenge();
   }
 
   void aimAt(Offset point) {
     if (active) return;
     aim = point;
     feedback = null;
-    notifyListeners();
+    cancelChallenge();
   }
 
-  void shoot(int attempt, DuelStrike strike) {
+  void shoot(DuelStrike strike) {
     final special = strike == DuelStrike.superShot;
     if (active || (!special && aim == null)) return;
     final mouth = _goal.deflate(6);
     lastStrike = strike;
-    final strength = charge;
-    final error = strength - strike.center;
-    cleanStrike = !special && strike.hitsWindow(strength, attempt);
+    final difficulty = duelDifficulty(stage);
+    cleanStrike = switch (strike) {
+      DuelStrike.normal => strike.hitsWindow(charge, stage),
+      DuelStrike.panenka => lob.armed && lobSignal == DuelLobSignal.open,
+      DuelStrike.power => power.charging && power.hitsWindow(stage),
+      DuelStrike.curl => curl.completed,
+      DuelStrike.superShot => false,
+    };
     timingMiss = !special && !cleanStrike;
+    final error = switch (strike) {
+      DuelStrike.normal => charge - DuelStrike.timingCenter,
+      DuelStrike.panenka => lobSignal == DuelLobSignal.late ? 0.25 : -0.25,
+      DuelStrike.power => power.value - DuelPowerChallenge.center,
+      _ => -0.25,
+    };
     fromX = roamingX;
     final point = aim ?? Offset(fromX < _goal.center.dx ? mouth.right - 13 : mouth.left + 13,
         mouth.top + 15);
@@ -1787,17 +1864,16 @@ class _DuelField extends ChangeNotifier {
     };
     final dx = keeperGuess - fromX;
     diveSide = dx >= 0 ? 1 : -1;
-    final reach = 53 + attempt * 3.9 + (strike == DuelStrike.power ? -18 : 0);
+    final reach = 49 + difficulty * 35 + (strike == DuelStrike.power ? -18 : 0);
     diveX = (fromX + dx.clamp(-reach, reach) * 0.81)
         .clamp(_goal.left + 19, _goal.right - 19).toDouble();
     final band = Rect.fromCenter(
-      center: Offset(diveX + diveSide * 18, strike == DuelStrike.panenka ? 149 : 127 - attempt * 1.3),
-      width: 57.0 + attempt * 2.3 + (strike == DuelStrike.power ? -12 : 0),
-      height: strike == DuelStrike.panenka ? 42.0 + attempt * 2.1 : 77.0 + attempt * 2.6,
+      center: Offset(diveX + diveSide * 18, strike == DuelStrike.panenka ? 149 : 127 - difficulty * 12),
+      width: 55.0 + difficulty * 23 + (strike == DuelStrike.power ? -12 : 0),
+      height: strike == DuelStrike.panenka ? 42.0 + difficulty * 18 : 75.0 + difficulty * 25,
     );
     outcome = switch (strike.resolve(
-      charge: strength,
-      stage: attempt,
+      clean: cleanStrike,
       onTarget: mouth.contains(target),
       covered: band.contains(target),
     )) {
@@ -1817,13 +1893,15 @@ class _DuelField extends ChangeNotifier {
     aim = null;
     time = 0;
     active = true;
-    notifyListeners();
+    cancelChallenge();
   }
 
   void step(double dt) {
     if (!active) {
       clock += dt;
       timingClock += dt;
+      lob.advance(dt);
+      power.advance(dt);
     } else {
       final before = time;
       time += dt;
@@ -1834,7 +1912,11 @@ class _DuelField extends ChangeNotifier {
       }
       if (time >= finish) {
         active = false;
-        if (outcome == _Result.goal) stage = math.min(8, stage + 1);
+        if (outcome == _Result.goal) {
+          stage = math.min(duelMaxStage, stage + 1);
+          variation = _random.nextDouble();
+          timingClock = 0;
+        }
         onShot(outcome!);
       }
     }
