@@ -344,7 +344,8 @@ class RunningMascot extends PositionComponent {
   RunningMascot({
     required ui.Image image,
     required Vector2 position,
-  }) : super(position: position, size: Vector2(105, 75)) {
+    required int priority,
+  }) : super(position: position, size: Vector2(105, 75), priority: priority) {
     _fur.shader = ui.ImageShader(
       image,
       TileMode.clamp,
