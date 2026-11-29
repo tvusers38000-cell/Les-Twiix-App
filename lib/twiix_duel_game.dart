@@ -179,24 +179,13 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
 
   Future<bool> _loadMatchAtlas(_DuelKit kit) async {
     try {
-      final data = await rootBundle.load(
-        'assets/images/duel_collection/match_${kit.name}.webp',
-      );
-      if (!mounted) return false;
-      final codec = await ui.instantiateImageCodec(
-        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-      );
-      try {
-        final image = (await codec.getNextFrame()).image;
-        if (!mounted) {
-          image.dispose();
-          return false;
-        }
-        _field.art['match-${kit.name}'] = image;
-        return true;
-      } finally {
-        codec.dispose();
+      final image = await _decodeMatchAtlas(kit);
+      if (!mounted) {
+        image.dispose();
+        return false;
       }
+      _field.art['match-${kit.name}'] = image;
+      return true;
     } catch (error) {
       debugPrint('Duel : sprites du costume indisponibles : $error');
       return false;
@@ -401,6 +390,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
           progress: {for (final kit in _DuelKit.values) kit: _kitProgress(kit)},
           gauche: _field.art['gauche'],
           droit: _field.art['droit'],
+          rear: _field.art['rear'],
           onEquip: _equipKit,
         )),
       );
@@ -756,8 +746,8 @@ enum _HubPanel {
 
 enum _DuelKit {
   original('Maillot original', Color(0xFF7A879C), 'Le noir signature Twiix.', '', 0, Icons.checkroom_rounded),
-  electric('Nuit électrique', Color(0xFF22A6FD), 'Bleu électrique.', 'Série de 3 buts', 3, Icons.bolt_rounded),
-  gold('Or du ZIN', Color(0xFFFFC95D), 'Le maillot des buteurs.', 'Série de 6 buts', 6, Icons.emoji_events_rounded),
+  electric('Nuit électrique', Color(0xFF22A6FD), 'Maillot cyan, éclair violet et short cobalt.', 'Série de 3 buts', 3, Icons.bolt_rounded),
+  gold('Or du ZIN', Color(0xFFFFC95D), 'Maillot doré, manches ivoire et short bordeaux.', 'Série de 6 buts', 6, Icons.emoji_events_rounded),
   mistral('Mistral', Color(0xFF9CE6FF), 'Blanc, bleu ciel et vagues du Vieux-Port.', 'Série de 5 buts avec Marseille', 5, Icons.waves_rounded),
   minuit('Minuit Rouge', Color(0xFFFF5075), 'Bleu nuit et géométrie rouge.', 'Série de 5 buts avec Paris', 5, Icons.nightlight_round),
   gala('Gala des Twiix', Color(0xFFE8C5A1), 'Smoking noir et cravate satinée.', 'Buts sur panenka', 5, Icons.star_outline_rounded),
@@ -773,10 +763,9 @@ enum _DuelKit {
   final int requirement;
   final IconData icon;
   bool get hasMatchAtlas => switch (this) {
-    gala || gnomi || cyber || captain => true,
+    electric || gold || gala || gnomi || cyber || captain => true,
     _ => false,
   };
-  bool get hasIllustration => hasMatchAtlas || this == mistral || this == minuit;
 }
 
 class _DuelCommunityTop extends StatelessWidget {
@@ -1001,15 +990,29 @@ class _DuelStat extends StatelessWidget {
   );
 }
 
+Future<ui.Image> _decodeMatchAtlas(_DuelKit kit) async {
+  final data = await rootBundle.load(
+    'assets/images/duel_collection/match_${kit.name}.webp',
+  );
+  final codec = await ui.instantiateImageCodec(
+    data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+  );
+  try {
+    return (await codec.getNextFrame()).image;
+  } finally {
+    codec.dispose();
+  }
+}
+
 // Prepare kit textures once. Preserve skin tones, whites and alpha.
 Future<ui.Image?> _makeKit(
-  ui.Image source, _DuelKit kit, {required bool rear, bool portrait = false}
+  ui.Image source, _DuelKit kit, {required bool rear}
 ) async {
   final data = await source.toByteData(format: ui.ImageByteFormat.rawRgba);
   if (data == null) return null;
   final pixels = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes).sublist(0);
-  final cellHeight = portrait ? source.height : source.height ~/ 2;
-  final cellWidth = portrait ? source.width : source.width ~/ (rear ? 2 : 3);
+  final cellHeight = source.height ~/ 2;
+  final cellWidth = source.width ~/ (rear ? 2 : 3);
   for (var y = 0; y < source.height; y++) {
     final localY = (y % cellHeight) / cellHeight;
     if (localY < 0.25 || localY > 0.87) continue;
@@ -2018,11 +2021,11 @@ class _DuelPainter extends CustomPainter {
     c.restore();
   }
 
-  void _kitSilhouette(Canvas c, Rect sprite, Offset head, {required bool rear, _DuelKit? preview}) {
-    final kit = preview ?? field.kit;
+  void _kitSilhouette(Canvas c, Rect sprite, Offset head, {required bool rear}) {
+    final kit = field.kit;
     if (kit != _DuelKit.captain && kit != _DuelKit.gala && kit != _DuelKit.gnomi) return;
-    final motion = preview == null ? math.sin(field.time * 22) * (field.active ? 1.0 : 0.20) : 0.0;
-    final stretch = preview != null ? 0.38 : field.active ? _unit(field.time / field.kickAt) : 0.0;
+    final motion = math.sin(field.time * 22) * (field.active ? 1.0 : 0.20);
+    final stretch = field.active ? _unit(field.time / field.kickAt) : 0.0;
     final shoulder = Offset(
       sprite.left + sprite.width * (head.dx - (rear ? 0.02 : 0.05)),
       sprite.top + sprite.height * (rear ? 0.34 : 0.43),
@@ -2058,8 +2061,8 @@ class _DuelPainter extends CustomPainter {
     }
   }
 
-  void _kitDetails(Canvas c, Rect sprite, Offset head, {required bool rear, _DuelKit? preview}) {
-    final kit = preview ?? field.kit;
+  void _kitDetails(Canvas c, Rect sprite, Offset head, {required bool rear}) {
+    final kit = field.kit;
     if (kit.index < _DuelKit.mistral.index) return;
     final h = Offset(sprite.left + sprite.width * head.dx, sprite.top + sprite.height * head.dy);
     final chest = h.translate(rear ? -1 : -6, sprite.height * (rear ? 0.27 : 0.20));
