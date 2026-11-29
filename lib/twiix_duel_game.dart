@@ -449,7 +449,6 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
   }
 
   List<Widget> _panelContent(_HubPanel panel) {
-    final best = _bestStreak;
     switch (panel) {
       case _HubPanel.ranking:
         return [
