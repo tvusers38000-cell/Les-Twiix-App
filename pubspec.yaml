@@ -36,6 +36,7 @@ flutter:
     - assets/images/mascotte_run_cover.webp
     - assets/images/duel_cover.webp
     - assets/images/duel_stadium.webp
+    - assets/images/duel_badge_stadium.webp
     - assets/images/duel_gauche.webp
     - assets/images/duel_droit.webp
     - assets/images/duel_shooter_rear.webp

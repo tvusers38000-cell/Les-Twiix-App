@@ -15,6 +15,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'twiix_duel_leaderboard.dart';
 import 'twiix_duel_strikes.dart';
 
+part 'twiix_duel_collection.dart';
+
 const _blue = Color(0xFF49CFFF);
 const _red = Color(0xFFFF4A82);
 const _navy = Color(0xFF0B1020);
@@ -363,6 +365,31 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       math.max(_records[_Camp.marseille] ?? 0, _records[_Camp.paris] ?? 0);
 
   Future<void> _openHubPanel(_HubPanel panel) async {
+    if (panel == _HubPanel.wardrobe) {
+      if (!_careerReady || _loadingArt) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(builder: (_) => _DuelWardrobePage(
+          selected: _career.kit,
+          bestStreak: _bestStreak,
+          progress: {for (final kit in _DuelKit.values) kit: _kitProgress(kit)},
+          gauche: _field.art['gauche'],
+          droit: _field.art['droit'],
+          onEquip: _equipKit,
+        )),
+      );
+      return;
+    }
+    if (panel == _HubPanel.badges) {
+      if (!_careerReady) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(builder: (_) => _DuelBadgesPage(
+          bestStreak: _bestStreak,
+          goals: _career.goals,
+        )),
+      );
+      return;
+    }
+
     final isRanking = panel == _HubPanel.ranking;
     final scores = isRanking ? _leaderboard.watchTop() : null;
     if (isRanking) unawaited(_syncLeaderboard());
@@ -371,7 +398,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       isScrollControlled: true,
       showDragHandle: true,
       backgroundColor: _navy,
-      builder: (sheet) => SafeArea(
+      builder: (_) => SafeArea(
         child: FractionallySizedBox(
           heightFactor: 0.78,
           child: scores == null
@@ -380,7 +407,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
                   children: [
                     Text(panel.label, style: _display(27)),
                     const SizedBox(height: 16),
-                    ..._panelContent(sheet, panel),
+                    ..._panelContent(panel),
                   ],
                 )
               : DefaultTabController(
@@ -408,7 +435,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
                             ),
                             ListView(
                               padding: const EdgeInsets.all(18),
-                              children: _panelContent(sheet, panel),
+                              children: _panelContent(panel),
                             ),
                           ],
                         ),
@@ -421,7 +448,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
     );
   }
 
-  List<Widget> _panelContent(BuildContext sheet, _HubPanel panel) {
+  List<Widget> _panelContent(_HubPanel panel) {
     final best = _bestStreak;
     switch (panel) {
       case _HubPanel.ranking:
@@ -446,69 +473,8 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
             ),
         ];
       case _HubPanel.badges:
-        final badges = [
-          ('Premier ZIN', 'Marque ton premier but', Icons.sports_soccer_rounded, best >= 1),
-          ('Triplé', 'Marque 3 buts de suite', Icons.bolt_rounded, best >= 3),
-          ('Mur fissuré', 'Marque 6 buts de suite', Icons.shield_outlined, best >= 6),
-          ('Légende du Duel', 'Marque 10 buts de suite', Icons.emoji_events_rounded, best >= 10),
-          ('Sang-froid', 'Marque 20 buts au total', Icons.track_changes_rounded, _career.goals >= 20),
-        ];
-        return [
-          for (final badge in badges)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(badge.$3, color: badge.$4 ? const Color(0xFFFFC95D) : Colors.white38),
-              title: Text(badge.$1),
-              subtitle: Text(badge.$2),
-              trailing: Icon(
-                badge.$4 ? Icons.check_circle_rounded : Icons.lock_outline_rounded,
-                color: badge.$4 ? _blue : Colors.white38,
-              ),
-            ),
-        ];
       case _HubPanel.wardrobe:
-        return [
-          const Text('Ces tenues changent le look du tireur sans modifier ses frappes.',
-              style: TextStyle(color: Colors.white70)),
-          const SizedBox(height: 12),
-          for (final kit in _DuelKit.values)
-            Builder(builder: (context) {
-              final equipped = kit == _career.kit;
-              final goal = kit.requirement;
-              final progress = _kitProgress(kit);
-              final unlocked = progress >= goal;
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: Card(
-                  margin: EdgeInsets.zero,
-                  color: kit.tint.withValues(alpha: 0.10),
-                  child: ListTile(
-                    leading: CircleAvatar(
-                      backgroundColor: kit.tint.withValues(alpha: 0.22),
-                      foregroundColor: kit.tint,
-                      child: Icon(kit.icon),
-                    ),
-                    title: Text(kit.label),
-                    subtitle: Text('${kit.description}\n'
-                        '${equipped ? 'Équipé' : unlocked ? 'Disponible' : '${kit.challenge} · $progress/$goal'}'),
-                    isThreeLine: true,
-                    trailing: Icon(
-                      equipped ? Icons.check_circle_rounded
-                          : unlocked ? Icons.chevron_right : Icons.lock_outline,
-                      color: equipped ? _blue : Colors.white54,
-                    ),
-                    onTap: !unlocked || _loadingArt || equipped ? null : () {
-                      Navigator.of(sheet).pop();
-                      unawaited(_equipKit(kit));
-                      ScaffoldMessenger.of(this.context).showSnackBar(
-                        SnackBar(content: Text('${kit.label} équipé')),
-                      );
-                    },
-                  ),
-                ),
-              );
-            }),
-        ];
+        return const [];
       case _HubPanel.guide:
         const tips = [
           ('Vise', 'Touche la cage pour choisir ta cible. Regarde où se place le gardien.'),
@@ -1005,12 +971,14 @@ class _DuelStat extends StatelessWidget {
 }
 
 // Prepare kit textures once. Preserve skin tones, whites and alpha.
-Future<ui.Image?> _makeKit(ui.Image source, _DuelKit kit, {required bool rear}) async {
+Future<ui.Image?> _makeKit(
+  ui.Image source, _DuelKit kit, {required bool rear, bool portrait = false}
+) async {
   final data = await source.toByteData(format: ui.ImageByteFormat.rawRgba);
   if (data == null) return null;
   final pixels = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes).sublist(0);
-  final cellHeight = source.height ~/ 2;
-  final cellWidth = source.width ~/ (rear ? 2 : 3);
+  final cellHeight = portrait ? source.height : source.height ~/ 2;
+  final cellWidth = portrait ? source.width : source.width ~/ (rear ? 2 : 3);
   for (var y = 0; y < source.height; y++) {
     final localY = (y % cellHeight) / cellHeight;
     if (localY < 0.25 || localY > 0.87) continue;
@@ -2019,11 +1987,11 @@ class _DuelPainter extends CustomPainter {
     c.restore();
   }
 
-  void _kitSilhouette(Canvas c, Rect sprite, Offset head, {required bool rear}) {
-    final kit = field.kit;
+  void _kitSilhouette(Canvas c, Rect sprite, Offset head, {required bool rear, _DuelKit? preview}) {
+    final kit = preview ?? field.kit;
     if (kit != _DuelKit.captain && kit != _DuelKit.gala && kit != _DuelKit.gnomi) return;
-    final motion = math.sin(field.time * 22) * (field.active ? 1.0 : 0.20);
-    final stretch = field.active ? _unit(field.time / field.kickAt) : 0.0;
+    final motion = preview == null ? math.sin(field.time * 22) * (field.active ? 1.0 : 0.20) : 0.0;
+    final stretch = preview != null ? 0.38 : field.active ? _unit(field.time / field.kickAt) : 0.0;
     final shoulder = Offset(
       sprite.left + sprite.width * (head.dx - (rear ? 0.02 : 0.05)),
       sprite.top + sprite.height * (rear ? 0.34 : 0.43),
@@ -2059,8 +2027,8 @@ class _DuelPainter extends CustomPainter {
     }
   }
 
-  void _kitDetails(Canvas c, Rect sprite, Offset head, {required bool rear}) {
-    final kit = field.kit;
+  void _kitDetails(Canvas c, Rect sprite, Offset head, {required bool rear, _DuelKit? preview}) {
+    final kit = preview ?? field.kit;
     if (kit.index < _DuelKit.mistral.index) return;
     final h = Offset(sprite.left + sprite.width * head.dx, sprite.top + sprite.height * head.dy);
     final chest = h.translate(rear ? -1 : -6, sprite.height * (rear ? 0.27 : 0.20));
