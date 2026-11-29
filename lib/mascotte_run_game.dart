@@ -1,5 +1,4 @@
 import 'dart:math';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flame/cache.dart';
@@ -338,47 +337,34 @@ class RoadTripBackdrop extends PositionComponent {
   }
 }
 
-// The sprite is deformed below the torso. The head and jersey stay stable,
-// while the paws move through opposing strides.
+/// Each cell is a separate pose, with its paws aligned to a shared baseline.
 class RunningMascot extends PositionComponent {
   RunningMascot({
     required ui.Image image,
     required Vector2 position,
     required int priority,
-  }) : super(position: position, size: Vector2(105, 75), priority: priority) {
-    _fur.shader = ui.ImageShader(
-      image,
-      TileMode.clamp,
-      TileMode.clamp,
-      Float64List.fromList([
-        1, 0, 0, 0,
-        0, 1, 0, 0,
-        0, 0, 1, 0,
-        0, 0, 0, 1,
-      ]),
-    );
-    _texture = [
-      for (var y = 0; y <= _grid; y++)
-        for (var x = 0; x <= _grid; x++)
-          Offset(image.width * x / _grid, image.height * y / _grid),
-    ];
+  }) : _atlas = image,
+       super(position: position, size: Vector2(105, 75), priority: priority) {
+    final cellWidth = _atlas.width / 3;
+    final cellHeight = _atlas.height / 2;
+    _frames = List.generate(6, (i) => Rect.fromLTWH(
+      (i % 3) * cellWidth,
+      (i ~/ 3) * cellHeight,
+      cellWidth,
+      cellHeight,
+    ), growable: false);
+    _bounds = Rect.fromLTWH(0, 0, size.x, size.y);
   }
 
-  static const _grid = 10;
-  static final _indices = [
-    for (var y = 0; y < _grid; y++)
-      for (var x = 0; x < _grid; x++) ...[
-        y * (_grid + 1) + x,
-        y * (_grid + 1) + x + 1,
-        (y + 1) * (_grid + 1) + x,
-        y * (_grid + 1) + x + 1,
-        (y + 1) * (_grid + 1) + x + 1,
-        (y + 1) * (_grid + 1) + x,
-      ],
-  ];
+  final ui.Image _atlas;
+  late final List<Rect> _frames;
+  late final Rect _bounds;
+  final _paint = Paint()..filterQuality = FilterQuality.medium;
 
-  final _fur = Paint()..filterQuality = FilterQuality.low;
-  late final List<Offset> _texture;
+  // Suspended extension, forepaw load, gathered suspension, hindpaw drive.
+  static const _lift = [3.6, 0.0, 2.7, 0.0];
+  static const _strideOffset = [1.6, 0.2, -1.5, -0.2];
+
   double phase = 0;
   double landing = 0;
   double rise = 0;
@@ -393,47 +379,21 @@ class RunningMascot extends PositionComponent {
 
   @override
   void render(Canvas canvas) {
-    final stride = sin(phase);
-    final lift = cos(phase);
-    final stretch = airborne ? 0.035 * rise : 0.018 * lift;
-    final bob = airborne ? 0.0 : -2.4 * (1 - cos(2 * phase)) / 2;
-    final bend = airborne ? -0.14 * rise : 0.035 * stride;
-    final heightScale = 1 + stretch - 0.11 * landing;
-    final widthScale = 1 - stretch + 0.07 * landing;
+    final stride = (phase * 2 / pi).floor() % 4;
+    final frame = airborne
+        ? (rise > 0.05 ? 4 : 5)
+        : (landing > 0.55 ? 1 : stride);
+    final lift = airborne || landing > 0.55 ? 0.0 : _lift[stride];
+    final shift = airborne ? rise * 2 : _strideOffset[stride];
+    final pitch = airborne ? -0.09 * rise : 0.0;
 
-    final vertices = <Offset>[];
-    for (var iy = 0; iy <= _grid; iy++) {
-      final y = iy / _grid;
-      final paw = Curves.easeIn.transform(
-        ((y - 0.52) / 0.43).clamp(0.0, 1.0).toDouble(),
-      );
-      for (var ix = 0; ix <= _grid; ix++) {
-        final x = ix / _grid;
-        final side = ((x - 0.52) * 5).clamp(-1.0, 1.0).toDouble();
-        final step = airborne ? 0.45 + 0.55 * rise : stride * side;
-        final tuck = airborne
-            ? 6.5 + 4 * rise
-            : 7.0 * max(0.0, lift * side);
-        vertices.add(Offset(
-          size.x * (x - 0.5) + paw * step * 10,
-          size.y * (y - 0.92) - paw * tuck,
-        ));
-      }
-    }
-
-    final mesh = ui.Vertices(
-      ui.VertexMode.triangles,
-      vertices,
-      textureCoordinates: _texture,
-      indices: _indices,
-    );
     canvas.save();
-    canvas.translate(size.x / 2, size.y * 0.92 + bob);
-    canvas.rotate(bend);
-    canvas.scale(widthScale, heightScale);
-    canvas.drawVertices(mesh, BlendMode.srcOver, _fur);
+    canvas.translate(size.x / 2 + shift, size.y - lift);
+    canvas.rotate(pitch);
+    canvas.scale(1 + 0.045 * landing, 1 - 0.07 * landing);
+    canvas.translate(-size.x / 2, -size.y);
+    canvas.drawImageRect(_atlas, _frames[frame], _bounds, _paint);
     canvas.restore();
-    mesh.dispose();
   }
 }
 
@@ -1034,17 +994,17 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
     }
   }
 
-  String get _skinAssetName {
+  String get _gallopAssetName {
     switch (skinId) {
       case 'wendy':
-        return 'mascotte_run_wendy.webp';
+        return 'mascotte_gallop_wendy.webp';
       case 'swan':
-        return 'mascotte_run_swan.webp';
+        return 'mascotte_gallop_swan.webp';
       case 'dean':
-        return 'mascotte_run_dean.webp';
+        return 'mascotte_gallop_dean.webp';
       case 'gnomi':
       default:
-        return 'mascotte_run_frame.webp';
+        return 'mascotte_gallop_gnomi.webp';
     }
   }
 
@@ -1155,7 +1115,7 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
     );
 
     mascotte = RunningMascot(
-      image: await images.load(_skinAssetName),
+      image: await images.load(_gallopAssetName),
       position: Vector2(55, size.y - groundHeight - 75),
       priority: 20,
     );
@@ -1758,7 +1718,7 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
         .toDouble();
     mascotte.landing = _landingEffect / 0.16;
     if (onGround) {
-      final cadence = 3.2 + (worldSpeed - startSpeed) / 120;
+      final cadence = 3.05 + (worldSpeed - startSpeed) / 175;
       mascotte.phase = (mascotte.phase + cadence * 2 * pi * dt) % (2 * pi);
     }
 

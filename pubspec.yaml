@@ -49,6 +49,10 @@ flutter:
     - assets/images/mascotte_run_wendy.webp
     - assets/images/mascotte_run_swan.webp
     - assets/images/mascotte_run_dean.webp
+    - assets/images/mascotte_gallop_gnomi.webp
+    - assets/images/mascotte_gallop_wendy.webp
+    - assets/images/mascotte_gallop_swan.webp
+    - assets/images/mascotte_gallop_dean.webp
     - assets/images/mascotte_run_twiix.png
     - assets/images/planning_source.jpeg
     - assets/images/badges/
