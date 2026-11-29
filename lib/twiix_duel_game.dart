@@ -158,6 +158,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       _field.art.remove(key)?.dispose();
     }
     if (kit == _DuelKit.original) return;
+    if (kit.hasMatchAtlas && await _loadMatchAtlas(kit)) return;
     for (final key in ['rear', 'gauche', 'droit']) {
       if (!mounted) return;
       final source = _field.art[key];
@@ -176,8 +177,34 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
     }
   }
 
+  Future<bool> _loadMatchAtlas(_DuelKit kit) async {
+    try {
+      final data = await rootBundle.load(
+        'assets/images/duel_collection/match_${kit.name}.webp',
+      );
+      if (!mounted) return false;
+      final codec = await ui.instantiateImageCodec(
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      );
+      try {
+        final image = (await codec.getNextFrame()).image;
+        if (!mounted) {
+          image.dispose();
+          return false;
+        }
+        _field.art['match-${kit.name}'] = image;
+        return true;
+      } finally {
+        codec.dispose();
+      }
+    } catch (error) {
+      debugPrint('Duel : sprites du costume indisponibles : $error');
+      return false;
+    }
+  }
+
   Future<void> _equipKit(_DuelKit kit) async {
-    if (_loadingArt || kit == _career.kit) return;
+    if (_loadingArt || kit == _career.kit || _kitProgress(kit) < kit.requirement) return;
     setState(() {
       _career.kit = kit;
       _loadingArt = true;
@@ -745,6 +772,11 @@ enum _DuelKit {
   final String challenge;
   final int requirement;
   final IconData icon;
+  bool get hasMatchAtlas => switch (this) {
+    gala || gnomi || cyber || captain => true,
+    _ => false,
+  };
+  bool get hasIllustration => hasMatchAtlas || this == mistral || this == minuit;
 }
 
 class _DuelCommunityTop extends StatelessWidget {
@@ -2171,6 +2203,30 @@ class _DuelPainter extends CustomPainter {
       _ => 0.0,
     };
     _oval(c, Offset(x, y + 24), 42, 9, const Color(0x55091D1B));
+    final match = field.art['match-${field.kit.name}'];
+    if (match != null) {
+      final row = field.camp == _Camp.marseille ? 0 : 1;
+      final pose = !field.active || step < 0.20 ? 0
+          : t < field.kickAt - 0.065 ? 1
+          : t < field.kickAt + 0.12 ? 2 : 3;
+      final cellW = match.width / 4;
+      final cellH = match.height / 2;
+      // The atlas exporter places the ground line at 94% of every cell.
+      final h = (103 - step * 12) / 0.94;
+      final w = h * cellW / cellH;
+      final xOffset = pose == 2 ? 8.0 : 0.0;
+      final yOffset = pose == 2 ? -8.0 : -stride.abs() * 3;
+      c.save();
+      c.translate(x + xOffset, y + 24 + yOffset);
+      c.rotate(lean + (pose == 1 ? stride * 0.075 : 0));
+      c.drawImageRect(
+        match, Rect.fromLTWH(pose * cellW, row * cellH, cellW, cellH),
+        Rect.fromLTWH(-w / 2, -h * 0.94, w, h),
+        Paint()..filterQuality = FilterQuality.medium,
+      );
+      c.restore();
+      return;
+    }
     final rear = field.art['rear-${field.kit.name}'] ?? field.art['rear'];
     if (rear != null && (!field.active || step < 0.70)) {
       final w = rear.width / 2;

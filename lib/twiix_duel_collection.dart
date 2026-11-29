@@ -43,6 +43,7 @@ class _DuelWardrobePageState extends State<_DuelWardrobePage> {
     try {
       for (final kit in _DuelKit.values) {
         if (!mounted) return;
+        if (kit.hasIllustration) continue;
         final source = kit == _DuelKit.minuit
             ? droit ?? gauche
             : gauche ?? droit;
@@ -165,25 +166,43 @@ class _DuelWardrobePageState extends State<_DuelWardrobePage> {
                 final twoColumns =
                     bounds.maxWidth >= 304 &&
                     MediaQuery.textScalerOf(context).scale(16) <= 21;
-                final width = twoColumns
-                    ? (bounds.maxWidth - gap) / 2
-                    : bounds.maxWidth;
-                return Wrap(
-                  spacing: gap,
-                  runSpacing: gap,
+                Widget card(_DuelKit kit) => _DuelWardrobeCard(
+                  kit: kit,
+                  image: _portraits[kit],
+                  progress: widget.progress[kit] ?? 0,
+                  equipped: _selected == kit,
+                  busy: _equipping,
+                  onEquip: () => unawaited(_equip(kit)),
+                );
+                final kits = _DuelKit.values;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    for (final kit in _DuelKit.values)
-                      SizedBox(
-                        width: width,
-                        child: _DuelWardrobeCard(
-                          kit: kit,
-                          image: _portraits[kit],
-                          progress: widget.progress[kit] ?? 0,
-                          equipped: _selected == kit,
-                          busy: _equipping,
-                          onEquip: () => unawaited(_equip(kit)),
+                    if (!twoColumns)
+                      for (final kit in kits)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: gap),
+                          child: card(kit),
+                        )
+                    else
+                      for (var i = 0; i < kits.length; i += 2)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: gap),
+                          child: IntrinsicHeight(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(child: card(kits[i])),
+                                const SizedBox(width: gap),
+                                Expanded(
+                                  child: i + 1 < kits.length
+                                      ? card(kits[i + 1])
+                                      : const SizedBox.shrink(),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
-                      ),
                   ],
                 );
               },
@@ -242,6 +261,7 @@ class _DuelWardrobeCard extends StatelessWidget {
         padding: const EdgeInsets.all(10),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             AspectRatio(
               aspectRatio: 1.10,
@@ -258,7 +278,16 @@ class _DuelWardrobeCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  child: photo == null
+                  child: kit.hasIllustration
+                      ? Image.asset(
+                          'assets/images/duel_collection/kit_${kit.name}.webp',
+                          fit: BoxFit.contain,
+                          cacheWidth: 540,
+                          excludeFromSemantics: true,
+                          errorBuilder: (_, error, stackTrace) =>
+                              Icon(kit.icon, color: kit.tint, size: 44),
+                        )
+                      : photo == null
                       ? Icon(kit.icon, color: kit.tint, size: 44)
                       : CustomPaint(painter: _DuelPortraitPainter(photo, kit)),
                 ),
@@ -285,6 +314,18 @@ class _DuelWardrobeCard extends StatelessWidget {
                 ),
               ),
             ),
+            if (kit.hasMatchAtlas) ...[
+              const SizedBox(height: 5),
+              const Text(
+                'Gauche et Droit',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: Colors.white70,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
             const SizedBox(height: 8),
             if (unlocked)
               SizedBox(
@@ -402,7 +443,6 @@ enum _DuelBadge {
     1,
     Icons.sports_soccer_rounded,
     Color(0xFFC87A47),
-    Color(0xFF6C2B23),
   ),
   hatTrick(
     'Triplé',
@@ -410,7 +450,6 @@ enum _DuelBadge {
     3,
     Icons.bolt_rounded,
     Color(0xFFB9D5EB),
-    Color(0xFF40638D),
   ),
   wall(
     'Mur fissuré',
@@ -418,7 +457,6 @@ enum _DuelBadge {
     6,
     Icons.shield_outlined,
     Color(0xFFFFC761),
-    Color(0xFF8E4D24),
   ),
   legend(
     'Légende du Duel',
@@ -426,7 +464,6 @@ enum _DuelBadge {
     10,
     Icons.emoji_events_rounded,
     Color(0xFFF6AFFE),
-    Color(0xFF773DA3),
   ),
   cool(
     'Sang-froid',
@@ -434,7 +471,6 @@ enum _DuelBadge {
     20,
     Icons.track_changes_rounded,
     Color(0xFF69F3E4),
-    Color(0xFF176D83),
   );
 
   const _DuelBadge(
@@ -443,14 +479,12 @@ enum _DuelBadge {
     this.goal,
     this.icon,
     this.light,
-    this.dark,
   );
   final String label;
   final String challenge;
   final int goal;
   final IconData icon;
   final Color light;
-  final Color dark;
 }
 
 class _DuelBadgesPage extends StatelessWidget {
@@ -628,251 +662,22 @@ class _DuelBadgeCard extends StatelessWidget {
 class _DuelMedal extends StatelessWidget {
   const _DuelMedal({required this.badge});
   final _DuelBadge badge;
-  static const _stadium = 'assets/images/duel_badge_stadium.webp';
 
   @override
   Widget build(BuildContext context) {
-    return ExcludeSemantics(
-      child: AspectRatio(
-        aspectRatio: 1.12,
-        child: LayoutBuilder(
-          builder: (context, bounds) {
-            final width = bounds.maxWidth;
-            final height = bounds.maxHeight;
-            final diameter = height * .71;
-            return Stack(
-              children: [
-                Positioned.fill(
-                  child: Image.asset(
-                    _stadium,
-                    fit: BoxFit.cover,
-                    cacheWidth: 640,
-                    errorBuilder: (_, error, stackTrace) =>
-                        const ColoredBox(color: _collectionBackground),
-                  ),
-                ),
-                Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: RadialGradient(
-                        radius: .85,
-                        colors: [
-                          badge.dark.withValues(alpha: .64),
-                          const Color(0xF50D0B15),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                Positioned(
-                  top: height * .12,
-                  left: (width - diameter) / 2,
-                  width: diameter,
-                  height: diameter,
-                  child: ClipOval(
-                    child: Image.asset(
-                      _stadium,
-                      fit: BoxFit.cover,
-                      cacheWidth: 640,
-                      errorBuilder: (_, error, stackTrace) =>
-                          ColoredBox(color: badge.dark),
-                    ),
-                  ),
-                ),
-                Positioned.fill(
-                  child: CustomPaint(painter: _DuelMedalFrame(badge)),
-                ),
-                Positioned(
-                  top: height * .095,
-                  left: width * .26,
-                  right: width * .26,
-                  height: height * .16,
-                  child: Center(
-                    child: FittedBox(
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(badge.icon, size: 19, color: badge.light),
-                          const SizedBox(width: 6),
-                          Text(
-                            '${badge.goal} ${badge.goal == 1 ? 'BUT' : 'BUTS'}',
-                            style: _display(26),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                Positioned(
-                  top: height * .755,
-                  left: width * .175,
-                  right: width * .175,
-                  height: height * .112,
-                  child: Center(
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        badge.label.toUpperCase(),
-                        style: _display(24, color: badge.light),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            );
-          },
+    return AspectRatio(
+      aspectRatio: 1.09,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 32, 10, 2),
+        child: Image.asset(
+          'assets/images/duel_collection/badge_${badge.name.toLowerCase()}.webp',
+          fit: BoxFit.contain,
+          cacheWidth: 680,
+          excludeFromSemantics: true,
+          errorBuilder: (_, error, stackTrace) =>
+              Icon(badge.icon, color: badge.light, size: 72),
         ),
       ),
     );
   }
-}
-
-class _DuelMedalFrame extends CustomPainter {
-  const _DuelMedalFrame(this.badge);
-  final _DuelBadge badge;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final h = size.height;
-    final w = size.width;
-    final center = Offset(w * .5, h * .475);
-    final r = h * .353;
-    final bounds = Rect.fromCircle(center: center, radius: r + 10);
-    final bright = Color.lerp(badge.light, Colors.white, .62)!;
-    final metal = LinearGradient(
-      begin: Alignment.topLeft,
-      end: Alignment.bottomRight,
-      colors: [bright, badge.light, badge.dark, badge.light, badge.dark],
-      stops: const [0, .31, .49, .64, 1],
-    ).createShader(bounds);
-    canvas.drawCircle(
-      center,
-      r,
-      Paint()
-        ..color = const Color(0xE405070F)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = h * .065,
-    );
-    canvas.drawCircle(
-      center,
-      r,
-      Paint()
-        ..shader = metal
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = h * .043,
-    );
-    for (final edge in [r - h * .017, r + h * .017]) {
-      canvas.drawCircle(
-        center,
-        edge,
-        Paint()
-          ..color = bright.withValues(alpha: .67)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1,
-      );
-    }
-    for (final side in [-1, 1]) {
-      for (var i = 0; i < 8; i++) {
-        final a = .19 + i * .15;
-        final p =
-            center +
-            Offset(side * math.cos(a) * (r + h * .012), math.sin(a) * r);
-        final length = h * (.066 - .0018 * i);
-        canvas.save();
-        canvas.translate(p.dx, p.dy);
-        canvas.rotate(side * (.28 + i * .14));
-        final leaf = Path()
-          ..moveTo(0, length * .57)
-          ..quadraticBezierTo(-length * .6, 0, 0, -length)
-          ..quadraticBezierTo(length * .72, -length * .22, 0, length * .57);
-        final leafColors = LinearGradient(
-          colors: [badge.dark, badge.light, bright, badge.dark],
-          stops: const [0, .38, .58, 1],
-        ).createShader(leaf.getBounds());
-        canvas.drawPath(leaf, Paint()..shader = leafColors);
-        canvas.drawPath(
-          leaf,
-          Paint()
-            ..color = badge.dark
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = .75,
-        );
-        canvas.drawLine(
-          Offset(0, length * .45),
-          Offset(0, -length * .78),
-          Paint()
-            ..color = bright.withValues(alpha: .51)
-            ..strokeWidth = .75,
-        );
-        canvas.restore();
-      }
-    }
-
-    void plate(Rect rect, {bool ribbon = false}) {
-      final shift = rect.height * .24;
-      final shape = Path()
-        ..moveTo(rect.left + shift, rect.top)
-        ..lineTo(rect.right - shift, rect.top)
-        ..lineTo(rect.right, rect.top + shift)
-        ..lineTo(rect.right - shift * .8, rect.bottom - shift)
-        ..quadraticBezierTo(
-          rect.center.dx,
-          rect.bottom + (ribbon ? shift : 0),
-          rect.left + shift * .8,
-          rect.bottom - shift,
-        )
-        ..lineTo(rect.left, rect.top + shift)
-        ..close();
-      canvas.drawShadow(shape, const Color(0xEE010106), 6, false);
-      canvas.drawPath(
-        shape,
-        Paint()
-          ..shader = LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [badge.dark, const Color(0xFF18101A)],
-          ).createShader(rect),
-      );
-      canvas.drawPath(
-        shape,
-        Paint()
-          ..color = badge.light
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = h * .012,
-      );
-      canvas.drawLine(
-        Offset(rect.left + shift, rect.top),
-        Offset(rect.right - shift, rect.top),
-        Paint()
-          ..color = bright
-          ..strokeWidth = 1.15,
-      );
-    }
-
-    plate(Rect.fromLTWH(w * .235, h * .098, w * .53, h * .15));
-    plate(Rect.fromLTWH(w * .12, h * .751, w * .76, h * .134), ribbon: true);
-    for (final delta in [
-      const Offset(-.68, -.73),
-      const Offset(.93, -.27),
-      const Offset(-.81, .46),
-    ]) {
-      final p = center + delta * r;
-      final size = h * .029;
-      final shine = Path()
-        ..moveTo(p.dx, p.dy - size)
-        ..lineTo(p.dx + size * .19, p.dy - size * .19)
-        ..lineTo(p.dx + size, p.dy)
-        ..lineTo(p.dx + size * .19, p.dy + size * .19)
-        ..lineTo(p.dx, p.dy + size)
-        ..lineTo(p.dx - size * .19, p.dy + size * .19)
-        ..lineTo(p.dx - size, p.dy)
-        ..lineTo(p.dx - size * .19, p.dy - size * .19)
-        ..close();
-      canvas.drawPath(shine, Paint()..color = bright);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _DuelMedalFrame oldDelegate) =>
-      oldDelegate.badge != badge;
 }
