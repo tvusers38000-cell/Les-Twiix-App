@@ -18,6 +18,7 @@ class RoadTripBackdrop extends PositionComponent {
   late final SpriteComponent background2;
   late final SpriteComponent transition1;
   late final SpriteComponent transition2;
+  late final RoadTripLife life;
 
   late final Map<String, Sprite> _sprites;
 
@@ -120,11 +121,14 @@ class RoadTripBackdrop extends PositionComponent {
     _setOpacity(transition1, 0);
     _setOpacity(transition2, 0);
 
+    life = RoadTripLife(size.clone());
+
     addAll([
       background1,
       background2,
       transition1,
       transition2,
+      life,
     ]);
 
     _fitBackground(size);
@@ -200,6 +204,7 @@ class RoadTripBackdrop extends PositionComponent {
     _setOpacity(transition2, 0);
 
     _scene = nextScene;
+    life.scene = nextScene;
     _transitionScene = null;
     _transitioning = false;
     _transitionTimer = 0;
@@ -333,6 +338,74 @@ class RoadTripBackdrop extends PositionComponent {
 
     if (isLoaded) {
       _fitBackground(newSize);
+      life.size = newSize.clone();
+    }
+  }
+}
+
+/// Small ambient motion, drawn behind the track and independent of gameplay.
+class RoadTripLife extends PositionComponent {
+  RoadTripLife(Vector2 size) : super(size: size, priority: 1);
+
+  String scene = 'marseille_vieux_port';
+  double _time = 0;
+  final _paint = Paint()..strokeCap = StrokeCap.round;
+
+  @override
+  void update(double dt) {
+    super.update(dt);
+    _time += dt;
+  }
+
+  @override
+  void render(Canvas canvas) {
+    if (size.x <= 0 || size.y <= 0) return;
+    final night = scene.startsWith('paris');
+    final stadium = scene.endsWith('velodrome') || scene.endsWith('princes');
+    final harbor = scene.startsWith('marseille') && !stadium;
+    final span = size.x + 112;
+    if (!night && !stadium) {
+      // Three birds cross in formation; the wingbeats are staggered.
+      for (var i = 0; i < 3; i++) {
+        final x = (size.x + 52 - _time * 19 - i * 20) % span - 30;
+        final y = size.y * 0.20 + i * 9 + sin(_time * 1.2 + i) * 5;
+        final wing = sin(_time * 8 - i * 0.7) * 4;
+        _paint
+          ..color = harbor ? const Color(0xEFFFF7E6) : const Color(0xCC25394C)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6;
+        canvas.drawPath(
+          Path()
+            ..moveTo(x - 8, y + wing)
+            ..quadraticBezierTo(x - 4, y - 3, x, y)
+            ..quadraticBezierTo(x + 4, y - 3, x + 8, y + wing),
+          _paint,
+        );
+      }
+    }
+
+    _paint.style = PaintingStyle.fill;
+    const confetti = [Color(0xFFFF658F), Color(0xFF58CFFF), Color(0xFFFFD870)];
+    final count = stadium ? 20 : 12;
+    for (var i = 0; i < count; i++) {
+      final pulse = 0.22 + (1 + sin(_time * 2.1 + i * 1.73)) * 0.22;
+      final x = (i * 79.37 - _time * (4 + i % 3) + 30) % span - 30;
+      final y = stadium
+          ? size.y * (0.18 + (i * 0.117 + _time * 0.045) % 0.53)
+          : size.y * (night ? 0.13 + (i % 7) * 0.055 : 0.56 + (i % 6) * 0.041)
+              + sin(_time * 1.8 + i) * 7;
+      if (stadium) {
+        _paint.color = confetti[i % 3].withValues(alpha: pulse);
+        canvas.save();
+        canvas.translate(x, y);
+        canvas.rotate(_time * (1.4 + i % 3) + i);
+        canvas.drawRect(const Rect.fromLTWH(-2, -1, 4, 2), _paint);
+        canvas.restore();
+      } else {
+        _paint.color = (night ? const Color(0xFFFFDA92) : const Color(0xFFFFF0B7))
+            .withValues(alpha: pulse);
+        canvas.drawCircle(Offset(x, y), 1 + (i % 3) * 0.55, _paint);
+      }
     }
   }
 }
@@ -616,6 +689,55 @@ class BallCollectBurst extends PositionComponent {
   }
 }
 
+class RoadSurface extends PositionComponent {
+  RoadSurface({required Vector2 position, required Vector2 size})
+      : super(position: position, size: size);
+
+  static const _asphalt = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [Color(0xFF444654), Color(0xFF222630)],
+  );
+  final _paint = Paint();
+  double _offset = 0;
+
+  void advance(double pixels) => _offset = (_offset + pixels) % 88;
+
+  @override
+  void render(Canvas canvas) {
+    if (size.x <= 0 || size.y <= 0) return;
+    final bounds = Rect.fromLTWH(0, 0, size.x, size.y);
+    canvas.drawRect(
+      bounds,
+      _paint
+        ..color = Colors.white
+        ..shader = _asphalt.createShader(bounds),
+    );
+    _paint.shader = null;
+    canvas.drawRect(
+      Rect.fromLTWH(0, 0, size.x, 5),
+      _paint..color = const Color(0xFF34343C),
+    );
+    canvas.drawRect(
+      Rect.fromLTWH(0, 0, size.x, 2),
+      _paint..color = const Color(0xFF918880),
+    );
+    canvas.save();
+    canvas.clipRect(bounds);
+    for (double x = -_offset; x < size.x; x += 88) {
+      canvas.drawRect(
+        Rect.fromLTWH(x + 9, 15, 21, 1),
+        _paint..color = const Color(0x244F5270),
+      );
+      canvas.drawRect(
+        Rect.fromLTWH(x + 50, 43, 12, 1),
+        _paint..color = const Color(0x4A525467),
+      );
+    }
+    canvas.restore();
+  }
+}
+
 class PixelObstacle extends PositionComponent {
   int type;
 
@@ -639,9 +761,99 @@ class PixelObstacle extends PositionComponent {
       case 2:
         _drawBarrier(canvas);
         break;
+      case 3:
+        _drawDrum(canvas);
+        break;
+      case 4:
+        _drawPlanter(canvas);
+        break;
+      case 5:
+        _drawRoadSign(canvas);
+        break;
       default:
         _drawCone(canvas);
     }
+  }
+
+  final _detail = Paint();
+
+  void _block(Canvas canvas, double x, double y, double w, double h, Color color) {
+    canvas.drawRect(Rect.fromLTWH(x, y, w, h), _detail..color = color);
+  }
+
+  void _drawDrum(Canvas canvas) {
+    final w = size.x;
+    final h = size.y;
+    _drawPixelShadow(canvas, w - 2, h - 3);
+    final shell = RRect.fromRectAndRadius(
+      Rect.fromLTWH(2, 2, w - 4, h - 4),
+      const Radius.circular(7),
+    );
+    _detail
+      ..shader = const LinearGradient(
+        colors: [Color(0xFF102438), Color(0xFF5595AD), Color(0xFF26566F), Color(0xFF102438)],
+        stops: [0, 0.28, 0.59, 1],
+      ).createShader(shell.outerRect);
+    canvas.drawRRect(shell, _detail);
+    _detail.shader = null;
+    for (final y in [7.0, h * 0.40, h - 9]) {
+      _block(canvas, 2, y, w - 4, 4, const Color(0xFF132B3F));
+      _block(canvas, 6, y, w - 12, 1.5, const Color(0xFF9ABAC5));
+    }
+    _block(canvas, 7, 3, w - 14, 3, const Color(0xFFBED6DF));
+    _block(canvas, w * 0.30, h * 0.53, w * 0.40, 6, const Color(0xFFF7C765));
+    _block(canvas, w * 0.34, h * 0.53 + 2, w * 0.25, 1, const Color(0xFF68492D));
+  }
+
+  void _drawPlanter(Canvas canvas) {
+    final w = size.x;
+    final h = size.y;
+    _drawPixelShadow(canvas, w - 2, h - 3);
+    for (var i = 0; i < 9; i++) {
+      final x = 7.0 + i * (w - 14) / 8;
+      final y = 8.0 + (i * 13 % 12);
+      canvas.drawOval(
+        Rect.fromCenter(center: Offset(x, y), width: 9, height: 15),
+        _detail..color = i.isEven ? const Color(0xFF246148) : const Color(0xFF41884A),
+      );
+      if (i % 3 == 0) {
+        canvas.drawCircle(Offset(x, y - 5), 3, _detail..color = const Color(0xFFFFA3B0));
+        canvas.drawCircle(Offset(x, y - 5), 1, _detail..color = const Color(0xFFFFE39D));
+      }
+    }
+    _block(canvas, 4, h - 23, w - 8, 21, const Color(0xFF743F32));
+    _block(canvas, 7, h - 19, w - 14, 14, const Color(0xFFB96446));
+    _block(canvas, 2, h - 25, w - 4, 5, const Color(0xFFD98D62));
+    _block(canvas, 9, h - 17, w - 18, 2, const Color(0xFFD7815B));
+  }
+
+  void _drawRoadSign(Canvas canvas) {
+    final w = size.x;
+    final h = size.y;
+    _drawPixelShadow(canvas, w - 4, h - 2);
+    _block(canvas, 7, h - 14, 6, 12, const Color(0xFF34293A));
+    _block(canvas, w - 13, h - 14, 6, 12, const Color(0xFF34293A));
+    final plate = RRect.fromRectAndRadius(
+      Rect.fromLTWH(1, 2, w - 2, h - 13),
+      const Radius.circular(5),
+    );
+    canvas.drawRRect(plate, _detail..color = const Color(0xFF50332D));
+    canvas.drawRRect(plate.deflate(3), _detail..color = const Color(0xFFF7BC53));
+    for (var i = 0; i < 2; i++) {
+      final x = 10.0 + i * (w - 18) / 2;
+      canvas.drawPath(
+        Path()
+          ..moveTo(x, 11)
+          ..lineTo(x + 7, 11)
+          ..lineTo(x + 15, 19)
+          ..lineTo(x + 7, 27)
+          ..lineTo(x, 27)
+          ..lineTo(x + 8, 19)
+          ..close(),
+        _detail..color = const Color(0xFF61363C),
+      );
+    }
+    _block(canvas, 6, 6, w - 12, 2, const Color(0xFFFFE3A0));
   }
 
   void _drawPixelShadow(Canvas canvas, double width, double y) {
@@ -1066,7 +1278,7 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
   final Random random = Random();
 
   late final RoadTripBackdrop backdrop;
-  late final RectangleComponent ground;
+  late final RoadSurface ground;
   late final RunningMascot mascotte;
   late final TextComponent distanceText;
   late final TextComponent ballText;
@@ -1156,10 +1368,9 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
       gameImages: images,
     );
 
-    ground = RectangleComponent(
+    ground = RoadSurface(
       position: Vector2(0, size.y - groundHeight),
       size: Vector2(size.x, groundHeight),
-      paint: Paint()..color = const Color(0xFF3E4F3A),
     );
 
     mascotte = RunningMascot(
@@ -1313,6 +1524,14 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
 
     final twiixY = size.y - groundHeight + 4;
 
+    final center = size.x / 2;
+    const fistReach = 50.0;
+    final meetLeft = center - fistReach;
+    final meetRight = center + fistReach;
+    final approachHalf = max(fistReach + 12, size.x * 0.18);
+    final readyLeft = center - approachHalf;
+    final readyRight = center + approachHalf;
+
     // Easing avec léger dépassement pour donner davantage d'impact.
     double easeOutBack(double t) {
       const c1 = 1.70158;
@@ -1344,7 +1563,7 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
       }
 
       twiixGauche.position = Vector2(
-        -110 + ((size.x * 0.32) + 110) * t,
+        -110 + ((readyLeft) + 110) * t,
         twiixY - sin(raw * pi) * 5,
       );
 
@@ -1383,7 +1602,7 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
 
       twiixGauche
         ..position = Vector2(
-          size.x * 0.32,
+          readyLeft,
           twiixY,
         )
         ..scale = Vector2.all(1.0)
@@ -1399,7 +1618,7 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
       twiixDroit.position = Vector2(
         size.x + 110 -
             ((size.x + 110) -
-                    (size.x * 0.68)) *
+                    (readyRight)) *
                 t,
         twiixY - sin(raw * pi) * 5,
       );
@@ -1435,7 +1654,7 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
               .clamp(0.0, 1.0)
               .toDouble();
 
-      final easedApproach = easeOutBack(approach);
+      final easedApproach = Curves.easeOutCubic.transform(approach);
 
       if (raw < 0.32) {
         twiixGauche.stride(raw * 0.95, facesRight: true);
@@ -1446,18 +1665,18 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
       }
 
       twiixGauche.position = Vector2(
-        (size.x * 0.32) +
-            ((size.x * 0.43) -
-                    (size.x * 0.32)) *
+        (readyLeft) +
+            ((meetLeft) -
+                    (readyLeft)) *
                 easedApproach,
         twiixY -
             sin(approach * pi) * 8,
       );
 
       twiixDroit.position = Vector2(
-        (size.x * 0.68) -
-            ((size.x * 0.68) -
-                    (size.x * 0.57)) *
+        (readyRight) -
+            ((readyRight) -
+                    (meetRight)) *
                 easedApproach,
         twiixY -
             sin(approach * pi) * 8,
@@ -1467,6 +1686,10 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
       if (raw >= 0.48 &&
           !_startIntroImpactTriggered) {
         _startIntroImpactTriggered = true;
+        add(BallCollectBurst(
+          position: Vector2(center, twiixY - 91),
+          bonus: true,
+        ));
 
         for (int i = 0; i < 28; i++) {
           final colors = [
@@ -1501,25 +1724,20 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
               .clamp(0.0, 1.0)
               .toDouble();
 
-      final characterScale =
-          1.0 + impact * 0.22;
-
       // Petit shake visuel local au choc ZIN.
       final zinShake =
-          sin(raw * pi * 18.0) * 4.0 * impact;
+          sin(raw * pi * 18.0).abs() * 2.0 * impact;
 
       twiixGauche.position.x -= zinShake;
       twiixDroit.position.x += zinShake;
 
       twiixGauche
-        ..scale =
-            Vector2.all(characterScale)
-        ..angle = -impact * 0.035;
+        ..scale = Vector2.all(1.0)
+        ..angle = 0;
 
       twiixDroit
-        ..scale =
-            Vector2.all(characterScale)
-        ..angle = impact * 0.035;
+        ..scale = Vector2.all(1.0)
+        ..angle = 0;
 
       final textScale =
           1.15 + impact * 0.85;
@@ -1569,8 +1787,8 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
 
       twiixGauche
         ..position = Vector2(
-          (size.x * 0.43) +
-              (-130 - (size.x * 0.43)) * t,
+          (meetLeft) +
+              (-130 - (meetLeft)) * t,
           twiixY -
               sin(raw * pi) * 10,
         )
@@ -1580,9 +1798,9 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
 
       twiixDroit
         ..position = Vector2(
-          (size.x * 0.57) +
+          (meetRight) +
               ((size.x + 130) -
-                      (size.x * 0.57)) *
+                      (meetRight)) *
                   t,
           twiixY -
               sin(raw * pi) * 10,
@@ -1698,6 +1916,7 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
         worldSpeed * (_zinBoostTimer > 0 ? 1.22 : 1.0);
 
     backdrop.scrollSpeed = effectiveWorldSpeed * 0.15;
+    ground.advance(effectiveWorldSpeed * dt);
 
     _updateRunEvents(dt);
 
@@ -1919,12 +2138,12 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
         animate(twiixGauche, duet: true);
         animate(twiixDroit, duet: true);
         twiixGauche.position = Vector2(
-          size.x - 142 + slideOffset,
+          size.x - 166 + slideOffset,
           baseY,
         );
 
         twiixDroit.position = Vector2(
-          size.x - 54 + slideOffset,
+          size.x - 56 + slideOffset,
           baseY,
         );
 
@@ -2625,7 +2844,8 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
   }
 
   void _respawnObstacle() {
-    obstacle.type = random.nextInt(3);
+    // Rotate the six silhouettes without consecutive duplicates.
+    obstacle.type = (obstacle.type + 1 + random.nextInt(5)) % 6;
 
     switch (obstacle.type) {
       case 1:
@@ -2633,6 +2853,15 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
         break;
       case 2:
         obstacle.size = Vector2(58, 42);
+        break;
+      case 3:
+        obstacle.size = Vector2(40, 48);
+        break;
+      case 4:
+        obstacle.size = Vector2(56, 44);
+        break;
+      case 5:
+        obstacle.size = Vector2(54, 42);
         break;
       default:
         obstacle.size = Vector2(34, 50);
