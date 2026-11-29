@@ -1,0 +1,28 @@
+// Ajouter ce bloc DANS match /databases/{database}/documents
+// des règles Firestore existantes. Ne pas remplacer le fichier complet.
+match /twiix_duel_scores/{uid} {
+  function isMemberOwner() {
+    return request.auth != null
+      && request.auth.uid == uid
+      && request.auth.token.firebase.sign_in_provider != 'anonymous';
+  }
+
+  function validScore() {
+    let score = request.resource.data;
+    return score.keys().hasAll(['pseudo', 'bestStreak', 'updatedAt'])
+      && score.keys().hasOnly(['pseudo', 'bestStreak', 'updatedAt'])
+      && score.pseudo is string
+      && score.pseudo.size() > 0
+      && score.pseudo == get(/databases/$(database)/documents/users/$(uid)).data.pseudo
+      && score.bestStreak is int
+      && score.bestStreak > 0
+      && score.updatedAt == request.time;
+  }
+
+  allow get: if isMemberOwner();
+  allow list: if request.auth != null && request.query.limit <= 50;
+  allow create: if isMemberOwner() && validScore();
+  allow update: if isMemberOwner() && validScore()
+    && request.resource.data.bestStreak > resource.data.bestStreak;
+  allow delete: if isMemberOwner();
+}
