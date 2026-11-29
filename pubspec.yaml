@@ -53,7 +53,8 @@ flutter:
     - assets/images/mascotte_gallop_wendy.webp
     - assets/images/mascotte_gallop_swan.webp
     - assets/images/mascotte_gallop_dean.webp
-    - assets/images/mascotte_run_twiix.png
+    - assets/images/mascotte_twiix_gauche_motion.webp
+    - assets/images/mascotte_twiix_droit_motion.webp
     - assets/images/planning_source.jpeg
     - assets/images/badges/
     - assets/images/badges/mascotte_run/

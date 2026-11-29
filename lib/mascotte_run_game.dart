@@ -397,6 +397,55 @@ class RunningMascot extends PositionComponent {
   }
 }
 
+/// A Twiix moves through four stride drawings and two celebration poses.
+class TwiixPerformer extends PositionComponent {
+  TwiixPerformer(this._atlas, {required Vector2 position})
+      : super(
+          position: position,
+          size: Vector2(112, 150),
+          anchor: Anchor.bottomCenter,
+          priority: 42,
+        ) {
+    final width = _atlas.width / 3;
+    final height = _atlas.height / 2;
+    _frames = List.generate(
+      6,
+      (i) => Rect.fromLTWH((i % 3) * width, (i ~/ 3) * height, width, height),
+      growable: false,
+    );
+    _destination = Rect.fromLTWH(0, 0, size.x, size.y);
+  }
+
+  final ui.Image _atlas;
+  final _paint = Paint()..filterQuality = FilterQuality.low;
+  late final List<Rect> _frames;
+  late final Rect _destination;
+  int _pose = 4;
+  bool _facesRight = true;
+  double _lift = 0;
+
+  void stride(double seconds, {required bool facesRight}) {
+    _facesRight = facesRight;
+    _pose = (seconds * 15).floor() % 4;
+    _lift = _pose.isOdd ? 2.0 : 0;
+  }
+
+  void celebrate({bool fistBump = false, bool facesRight = true}) {
+    _facesRight = facesRight;
+    _pose = fistBump ? 5 : 4;
+    _lift = 0;
+  }
+
+  @override
+  void render(Canvas canvas) {
+    canvas.save();
+    canvas.translate(_facesRight ? 0 : size.x, -_lift);
+    if (!_facesRight) canvas.scale(-1, 1);
+    canvas.drawImageRect(_atlas, _frames[_pose], _destination, _paint);
+    canvas.restore();
+  }
+}
+
 class PixelFootball extends PositionComponent {
   PixelFootball({required Vector2 position})
       : super(
@@ -1031,7 +1080,6 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
   double worldSpeed = startSpeed;
   double verticalSpeed = 0;
 
-  double _runAnimationTime = 0;
   double _landingEffect = 0;
   double _impactEffect = 0;
   double _eventParticleTimer = 0;
@@ -1062,8 +1110,8 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
 
   bool _modeTwiixTriggered = false;
 
-  late final SpriteComponent twiixGauche;
-  late final SpriteComponent twiixDroit;
+  late final TwiixPerformer twiixGauche;
+  late final TwiixPerformer twiixDroit;
 
   bool get _twiixInvincible =>
       _zinBoostTimer > 0 || _twiixModeTimer > 0;
@@ -1120,43 +1168,13 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
       priority: 20,
     );
 
-    final twiixImage =
-        await images.load('mascotte_run_twiix.png');
-
-    final halfTwiixWidth =
-        twiixImage.width.toDouble() / 2;
-
-    twiixGauche = SpriteComponent(
-      sprite: Sprite(
-        twiixImage,
-        srcPosition: Vector2.zero(),
-        srcSize: Vector2(
-          halfTwiixWidth,
-          twiixImage.height.toDouble(),
-        ),
-      ),
+    twiixGauche = TwiixPerformer(
+      await images.load('mascotte_twiix_gauche_motion.webp'),
       position: Vector2(-500, size.y - groundHeight),
-      size: Vector2(112, 150),
-      anchor: Anchor.bottomCenter,
-      priority: 42,
     );
-
-    twiixDroit = SpriteComponent(
-      sprite: Sprite(
-        twiixImage,
-        srcPosition: Vector2(
-          halfTwiixWidth,
-          0,
-        ),
-        srcSize: Vector2(
-          halfTwiixWidth,
-          twiixImage.height.toDouble(),
-        ),
-      ),
+    twiixDroit = TwiixPerformer(
+      await images.load('mascotte_twiix_droit_motion.webp'),
       position: Vector2(-500, size.y - groundHeight),
-      size: Vector2(112, 150),
-      anchor: Anchor.bottomCenter,
-      priority: 42,
     );
 
     obstacle = PixelObstacle(
@@ -1319,9 +1337,15 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
 
       final t = easeOutBack(raw);
 
+      if (raw < 0.62) {
+        twiixGauche.stride(raw * 0.75, facesRight: true);
+      } else {
+        twiixGauche.celebrate();
+      }
+
       twiixGauche.position = Vector2(
         -110 + ((size.x * 0.32) + 110) * t,
-        twiixY - sin(raw * pi) * 14,
+        twiixY - sin(raw * pi) * 5,
       );
 
       twiixGauche
@@ -1365,12 +1389,19 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
         ..scale = Vector2.all(1.0)
         ..angle = 0;
 
+      twiixGauche.celebrate();
+      if (raw < 0.62) {
+        twiixDroit.stride(raw * 0.75, facesRight: false);
+      } else {
+        twiixDroit.celebrate(facesRight: false);
+      }
+
       twiixDroit.position = Vector2(
         size.x + 110 -
             ((size.x + 110) -
                     (size.x * 0.68)) *
                 t,
-        twiixY - sin(raw * pi) * 14,
+        twiixY - sin(raw * pi) * 5,
       );
 
       twiixDroit
@@ -1404,8 +1435,15 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
               .clamp(0.0, 1.0)
               .toDouble();
 
-      final easedApproach =
-          easeOutBack(approach);
+      final easedApproach = easeOutBack(approach);
+
+      if (raw < 0.32) {
+        twiixGauche.stride(raw * 0.95, facesRight: true);
+        twiixDroit.stride(raw * 0.95, facesRight: false);
+      } else {
+        twiixGauche.celebrate(fistBump: true);
+        twiixDroit.celebrate(fistBump: true, facesRight: false);
+      }
 
       twiixGauche.position = Vector2(
         (size.x * 0.32) +
@@ -1522,6 +1560,8 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
 
       // Accélération de sortie.
       final t = raw * raw;
+      twiixGauche.stride(raw * 0.65, facesRight: false);
+      twiixDroit.stride(raw * 0.65, facesRight: true);
 
       atmosphereOverlay
         ..color = Colors.transparent
@@ -1634,8 +1674,6 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
 
       return;
     }
-
-    _runAnimationTime += dt;
 
     final distanceStep = 18 * dt;
 
@@ -1834,12 +1872,19 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
       final smoothEnter =
           1.0 - (1.0 - enterProgress) * (1.0 - enterProgress);
 
-      final bounce =
-          ((_runAnimationTime * 7).floor().isEven)
-              ? 0.0
-              : 4.0;
-
-      final baseY = size.y - groundHeight + bounce;
+      final baseY = size.y - groundHeight;
+      void animate(TwiixPerformer twiix, {required bool duet}) {
+        if (exitProgress > 0) {
+          twiix.stride(exitProgress * 0.55, facesRight: true);
+        } else if (enterProgress < 1) {
+          twiix.stride(elapsed, facesRight: false);
+        } else {
+          twiix.celebrate(
+            fistBump: duet && ((elapsed - 0.55) % 1.15) < 0.5,
+            facesRight: twiix == twiixGauche || !duet,
+          );
+        }
+      }
 
       double slideOffset;
 
@@ -1855,6 +1900,7 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
               : 1.0;
 
       if (_visibleTwiixEvent == 1) {
+        animate(twiixGauche, duet: false);
         twiixGauche.position = Vector2(
           size.x - 78 + slideOffset,
           baseY,
@@ -1862,6 +1908,7 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
 
         twiixGauche.scale = Vector2.all(pop);
       } else if (_visibleTwiixEvent == 2) {
+        animate(twiixDroit, duet: false);
         twiixDroit.position = Vector2(
           size.x - 78 + slideOffset,
           baseY,
@@ -1869,6 +1916,8 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
 
         twiixDroit.scale = Vector2.all(pop);
       } else if (_visibleTwiixEvent == 3) {
+        animate(twiixGauche, duet: true);
+        animate(twiixDroit, duet: true);
         twiixGauche.position = Vector2(
           size.x - 142 + slideOffset,
           baseY,
@@ -3524,7 +3573,6 @@ class MascotteRunGame extends FlameGame with TapCallbacks {
     worldSpeed = startSpeed;
     verticalSpeed = 0;
 
-    _runAnimationTime = 0;
     _landingEffect = 0;
     _impactEffect = 0;
     _eventParticleTimer = 0;
