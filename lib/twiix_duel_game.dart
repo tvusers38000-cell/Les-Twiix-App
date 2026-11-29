@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 // Keep compatibility with Flutter versions that bundle Material.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart' show Ticker;
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _blue = Color(0xFF49CFFF);
@@ -22,6 +24,10 @@ enum _Camp {
   final String label;
   final Color color;
   String get recordKey => 'twiix_duel_record_$name';
+  String get pointsKey => 'twiix_duel_points_$name';
+  String get twiix => this == marseille ? 'Twiix Gauche' : 'Twiix Droit';
+  String get atlas => this == marseille ? 'gauche' : 'droit';
+  _Camp get rival => this == marseille ? paris : marseille;
 }
 
 enum _Result {
@@ -55,6 +61,12 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
   SharedPreferences? _prefs;
   final _records = <_Camp, int>{};
   final _shots = <_Result>[];
+  final _pointRecords = <_Camp, int>{};
+  int _points = 0;
+  int _streak = 0;
+  int _lastPoints = 0;
+  bool _intro = false;
+  bool _loadingArt = true;
   _Camp? _camp;
   bool _shooting = false;
   int get _goals => _shots.where((shot) => shot == _Result.goal).length;
@@ -69,9 +81,50 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       if (previous != null) {
         final dt = (elapsed - previous).inMicroseconds / 1000000;
         _field.step(math.min(dt, 0.05));
+        if (_intro && _field.clock >= 3.25) _skipIntro();
       }
     });
     unawaited(_loadRecords());
+    unawaited(_loadArt());
+  }
+
+  Future<void> _loadArt() async {
+    Future<void> load(String key, String asset) async {
+      try {
+        final data = await rootBundle.load('assets/images/$asset');
+        final codec = await ui.instantiateImageCodec(
+          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+        );
+        try {
+          final frame = await codec.getNextFrame();
+          if (mounted) {
+            _field.art[key] = frame.image;
+            _field.refresh();
+          } else {
+            frame.image.dispose();
+          }
+        } finally {
+          codec.dispose();
+        }
+      } catch (error) {
+        debugPrint('Duel: impossible de lire $asset : $error');
+      }
+    }
+
+    await Future.wait([
+      load('stadium', 'duel_stadium.webp'),
+      for (final camp in _Camp.values)
+        load(camp.atlas, 'duel_${camp.atlas}.webp'),
+      for (final camp in _Camp.values)
+        load('run-${camp.atlas}', 'mascotte_twiix_${camp.atlas}_motion.webp'),
+    ]);
+    if (mounted) setState(() => _loadingArt = false);
+  }
+
+  void _skipIntro() {
+    if (!mounted || !_intro) return;
+    setState(() => _intro = false);
+    _field.clock = 0;
   }
 
   Future<void> _loadRecords() async {
@@ -81,6 +134,9 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       _prefs = prefs;
       setState(() {
         for (final camp in _Camp.values) {
+          _pointRecords[camp] = math.max(
+            _pointRecords[camp] ?? 0, prefs.getInt(camp.pointsKey) ?? 0,
+          );
           _records[camp] = math.max(
             _records[camp] ?? 0,
             prefs.getInt(camp.recordKey) ?? 0,
@@ -102,6 +158,10 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       _camp = camp;
       _shots.clear();
       _shooting = false;
+      _points = 0;
+      _streak = 0;
+      _lastPoints = 0;
+      _intro = true;
       _field.reset(camp);
     });
     if (!_ticker.isActive) {
@@ -114,6 +174,11 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
     if (!mounted) return;
     setState(() {
       _shots.add(result);
+      _streak = result == _Result.goal ? _streak + 1 : 0;
+      _lastPoints = result == _Result.goal
+          ? _field.shotPoints + (_streak - 1) * 25
+          : 0;
+      _points += _lastPoints;
       _shooting = false;
     });
     final camp = _camp!;
@@ -121,16 +186,20 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       _ticker.stop();
       if (_goals > (_records[camp] ?? 0)) {
         setState(() => _records[camp] = _goals);
-        unawaited(_saveRecord(camp, _goals));
+        unawaited(_saveRecord(camp.recordKey, _goals));
+      }
+      if (_points > (_pointRecords[camp] ?? 0)) {
+        setState(() => _pointRecords[camp] = _points);
+        unawaited(_saveRecord(camp.pointsKey, _points));
       }
     }
   }
 
-  Future<void> _saveRecord(_Camp camp, int score) async {
+  Future<void> _saveRecord(String key, int score) async {
     try {
       final prefs = _prefs ?? await SharedPreferences.getInstance();
-      if (score > (prefs.getInt(camp.recordKey) ?? 0)) {
-        await prefs.setInt(camp.recordKey, score);
+      if (score > (prefs.getInt(key) ?? 0)) {
+        await prefs.setInt(key, score);
       }
     } catch (_) {
       // Keep the current session's score if storage is unavailable.
@@ -166,45 +235,53 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
           children: [
             if (camp == null) ...[
-              const _DuelTag('MARSEILLE × PARIS'),
+              const _DuelTag('RIVALITÉ • TIRS AU BUT'),
               const SizedBox(height: 14),
-              Text('La séance\nde tirs au but', style: _display(37)),
-              const SizedBox(height: 12),
-              const Text(
-                'Cinq tirs pour battre le gardien. Choisis ton camp, vise dans '
-                'la cage et déclenche au bon moment.',
-                style: TextStyle(color: Colors.white70, height: 1.5),
-              ),
-              const SizedBox(height: 22),
-              for (final team in _Camp.values)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: ListTile(
-                    tileColor: team.color.withValues(alpha: 0.13),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      side: BorderSide(color: team.color.withValues(alpha: 0.45)),
+              Text('Choisis ton camp', style: _display(34)),
+              const SizedBox(height: 8),
+              const Text('Vise, puis frappe dans la zone dorée.',
+                  style: TextStyle(color: Colors.white70)),
+              const SizedBox(height: 16),
+              TwiixPosterCarousel(
+                height: 390,
+                children: [
+                  for (final team in _Camp.values)
+                    TwiixPosterCard(
+                      title: team.twiix,
+                      eyebrow: team.label.toUpperCase(),
+                      subtitle: '${_records[team] ?? 0}/5 buts  •  ${_pointRecords[team] ?? 0} pts',
+                      accent: team.color,
+                      visual: _CampPortrait(camp: team),
+                      onTap: _loadingArt ? null : () => _start(team),
                     ),
-                    leading: Icon(Icons.sports_soccer, color: team.color),
-                    title: Text(team.label, style: _display(20)),
-                    subtitle: Text('Record : ${_records[team] ?? 0}/5'),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () => _start(team),
-                  ),
-                ),
+                ],
+              ),
+              if (_loadingArt)
+                const Center(child: Text('Préparation du stade…')),
+            ] else if (_intro) ...[
+              AnimatedBuilder(
+                animation: _field,
+                builder: (context, _) => _RivalIntro(camp: camp, time: _field.clock),
+              ),
+              const SizedBox(height: 12),
+              TextButton.icon(
+                onPressed: _skipIntro,
+                icon: const Icon(Icons.skip_next_rounded),
+                label: const Text('Passer l’intro'),
+              ),
             ] else ...[
               Row(
                 children: [
                   Expanded(child: _DuelTag(camp.label.toUpperCase(), color: camp.color)),
                   const SizedBox(width: 8),
-                  Text('Record  ${_records[camp] ?? 0}/5', style: _display(15)),
+                  Text('Record  ${_pointRecords[camp] ?? 0} pts', style: _display(15)),
                 ],
               ),
               const SizedBox(height: 10),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text('$_goals / 5 buts', style: _display(23)),
+                  Expanded(child: Text('$_points pts · $_goals/5', style: _display(22))),
                   Row(
                     children: List.generate(5, (i) {
                       final result = i < _shots.length ? _shots[i] : null;
@@ -249,6 +326,15 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
               const SizedBox(height: 12),
               if (last != null && !_shooting && !_field.hasAim)
                 _TouchlineReaction(camp: camp, result: last),
+              if (!_shooting && _lastPoints > 0 && !_field.hasAim)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    '+$_lastPoints pts${_field.cleanStrike ? '  ·  TIR PARFAIT' : ''}'
+                  '${_streak > 1 ? '  ·  Série ×$_streak' : ''}',
+                    style: _display(17, color: const Color(0xFFFFD27E)),
+                  ),
+                ),
               if (done) ...[
                 Text(
                   _goals == 5 ? 'CARTON PLEIN !' : 'SÉANCE TERMINÉE',
@@ -270,11 +356,20 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
               ] else ...[
                 Text(
                   _shooting ? 'Le tir est parti…'
-                      : _field.hasAim ? 'Attends l’ouverture et frappe !'
+                      : _field.hasAim ? 'Frappe au passage dans la zone dorée !'
                       : last == null ? 'Touche la cage pour viser.'
                       : '${last.label}  •  Vise pour le prochain tir.',
                   style: TextStyle(color: last?.color ?? Colors.white70),
                 ),
+                const SizedBox(height: 9),
+                if (_field.hasAim && !_shooting)
+                  AnimatedBuilder(
+                    animation: _field,
+                    builder: (context, _) => CustomPaint(
+                      painter: _TimingPainter(_field.charge, _shots.length),
+                      child: const SizedBox(height: 16, width: double.infinity),
+                    ),
+                  ),
                 const SizedBox(height: 8),
                 FilledButton.icon(
                   style: FilledButton.styleFrom(
@@ -302,6 +397,291 @@ TextStyle _display(double size, {Color? color}) => TextStyle(
   fontWeight: FontWeight.w900,
   height: 1.06,
 );
+
+/// A single swipeable shelf, with arrow controls for accessibility.
+class TwiixPosterCarousel extends StatefulWidget {
+  const TwiixPosterCarousel({super.key, required this.height, required this.children});
+  final double height;
+  final List<Widget> children;
+
+  @override
+  State<TwiixPosterCarousel> createState() => _TwiixPosterCarouselState();
+}
+
+class _TwiixPosterCarouselState extends State<TwiixPosterCarousel> {
+  final _controller = PageController(viewportFraction: 0.89);
+  int _page = 0;
+
+  void _move(int target) {
+    if (!_controller.hasClients) return;
+    unawaited(_controller.animateToPage(target,
+      duration: const Duration(milliseconds: 300), curve: Curves.easeOutCubic));
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      SizedBox(
+        height: widget.height,
+        child: PageView(
+          controller: _controller,
+          onPageChanged: (value) => setState(() => _page = value),
+          children: [
+            for (final poster in widget.children)
+              Padding(padding: const EdgeInsets.symmetric(horizontal: 5), child: poster),
+          ],
+        ),
+      ),
+      Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          IconButton(
+            tooltip: 'Précédent',
+            onPressed: _page == 0 ? null : () => _move(_page - 1),
+            icon: const Icon(Icons.chevron_left_rounded),
+          ),
+          for (var i = 0; i < widget.children.length; i++)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 3),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                width: i == _page ? 23 : 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  color: i == _page ? Colors.white : Colors.white30,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+              ),
+            ),
+          IconButton(
+            tooltip: 'Suivant',
+            onPressed: _page + 1 == widget.children.length ? null : () => _move(_page + 1),
+            icon: const Icon(Icons.chevron_right_rounded),
+          ),
+        ],
+      ),
+    ],
+  );
+}
+
+class TwiixPosterCard extends StatelessWidget {
+  const TwiixPosterCard({
+    super.key, required this.title, required this.eyebrow, required this.subtitle,
+    required this.accent, required this.visual, required this.onTap,
+  });
+  final String title;
+  final String eyebrow;
+  final String subtitle;
+  final Color accent;
+  final Widget visual;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: const Color(0xFF13182A),
+    clipBehavior: Clip.antiAlias,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(21),
+      side: BorderSide(color: accent.withValues(alpha: 0.6)),
+    ),
+    child: Stack(
+      fit: StackFit.expand,
+      children: [
+        visual,
+        const DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Colors.transparent, Color(0x22070A12), Color(0xFA070A12)],
+          stops: [0.29, 0.56, 0.94],
+        ))),
+        Positioned(
+          left: 17, right: 15, bottom: 18,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Expanded(child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(eyebrow, style: TextStyle(color: accent, letterSpacing: 1.5,
+                      fontWeight: FontWeight.w900, fontSize: 12)),
+                  const SizedBox(height: 4),
+                  Text(title, style: _display(27, color: Colors.white)),
+                  const SizedBox(height: 6),
+                  Text(subtitle, style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                ],
+              )),
+              const SizedBox(width: 6),
+              CircleAvatar(
+                backgroundColor: accent, foregroundColor: _navy, radius: 18,
+                child: const Icon(Icons.play_arrow_rounded),
+              ),
+            ],
+          ),
+        ),
+        Positioned.fill(child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(onTap: onTap, child: Semantics(label: 'Choisir $title')),
+        )),
+      ],
+    ),
+  );
+}
+
+Rect _atlasCell(ui.Image image, int index) {
+  final w = image.width / 3;
+  final h = image.height / 2;
+  return Rect.fromLTWH((index % 3) * w, (index ~/ 3) * h, w, h);
+}
+
+class _PortraitSprite extends StatelessWidget {
+  const _PortraitSprite({required this.camp, required this.height});
+  final _Camp camp;
+  final double height;
+  @override
+  Widget build(BuildContext context) {
+    final width = height * 0.85;
+    return SizedBox(width: width, height: height, child: ClipRect(
+      child: OverflowBox(
+        alignment: Alignment.topLeft,
+        minWidth: width * 3, maxWidth: width * 3,
+        minHeight: height * 2, maxHeight: height * 2,
+        child: Image.asset('assets/images/duel_${camp.atlas}.webp',
+          fit: BoxFit.fill, excludeFromSemantics: true),
+      ),
+    ));
+  }
+}
+
+class _CampPortrait extends StatelessWidget {
+  const _CampPortrait({required this.camp});
+  final _Camp camp;
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(gradient: RadialGradient(
+      center: const Alignment(0, -0.28), radius: 0.9,
+      colors: [camp.color.withValues(alpha: 0.44), _navy],
+    )),
+    child: Stack(
+      alignment: const Alignment(0, -0.42),
+      children: [
+        TweenAnimationBuilder<double>(
+          tween: Tween(begin: 0.0, end: 1.0),
+          duration: const Duration(milliseconds: 620),
+          curve: Curves.easeOutCubic,
+          builder: (context, t, child) => Transform.translate(
+            offset: Offset((1 - t) * (camp == _Camp.paris ? 42 : -42), (1 - t) * 13),
+            child: Opacity(opacity: t, child: child),
+          ),
+          child: _PortraitSprite(camp: camp, height: 273),
+        ),
+      ],
+    ),
+  );
+}
+
+class _RivalIntro extends StatelessWidget {
+  const _RivalIntro({required this.camp, required this.time});
+  final _Camp camp;
+  final double time;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = _ease(_unit(time / 0.75));
+    final reply = time > 1.65;
+    final speaking = reply ? camp.rival : camp;
+    final dialogue = time < 0.35 ? 'FACE À FACE'
+        : reply ? 'On verra ça au tableau d’affichage.'
+        : 'Ce soir, la cage est à moi !';
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(21),
+      child: SizedBox(
+        height: 350,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Image.asset('assets/images/duel_stadium.webp', fit: BoxFit.cover),
+            const ColoredBox(color: Color(0x99070B17)),
+            Align(
+              alignment: const Alignment(-0.88, -0.35),
+              child: Transform.translate(
+                offset: Offset(-95 * (1 - t), math.sin(time * 4) * 2),
+                child: const _PortraitSprite(camp: _Camp.marseille, height: 213),
+              ),
+            ),
+            Align(
+              alignment: const Alignment(0.88, -0.35),
+              child: Transform.translate(
+                offset: Offset(95 * (1 - t), -math.sin(time * 4) * 2),
+                child: const _PortraitSprite(camp: _Camp.paris, height: 213),
+              ),
+            ),
+            Positioned(
+              top: 20, left: 0, right: 0,
+              child: Center(child: Text('MARSEILLE  ×  PARIS',
+                style: _display(20, color: Colors.white))),
+            ),
+            Positioned(
+              left: 14, right: 14, bottom: 14,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(15),
+                  border: Border.all(color: speaking.color.withValues(alpha: 0.65)),
+                  color: _navy.withValues(alpha: 0.96),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(speaking.twiix.toUpperCase(), style: _display(12, color: speaking.color)),
+                    const SizedBox(height: 4),
+                    Text(dialogue, style: _display(17, color: Colors.white)),
+                  ]),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+double _timingWidth(int attempt) => 0.116 - attempt * 0.014;
+
+class _TimingPainter extends CustomPainter {
+  const _TimingPainter(this.value, this.attempt);
+  final double value;
+  final int attempt;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bar = RRect.fromRectAndRadius(
+      Rect.fromLTWH(0, 3, size.width, size.height - 6),
+      const Radius.circular(7),
+    );
+    canvas.drawRRect(bar, Paint()..color = const Color(0xFF29354A));
+    canvas.save();
+    canvas.clipRRect(bar);
+    final half = _timingWidth(attempt);
+    canvas.drawRect(Rect.fromLTWH(size.width * (0.74 - half), 0,
+      size.width * half * 2, size.height), Paint()..color = const Color(0xFFFFC964));
+    canvas.restore();
+    final x = 3 + value * (size.width - 6);
+    canvas.drawRRect(RRect.fromRectAndRadius(
+      Rect.fromCenter(center: Offset(x, size.height / 2), width: 5, height: size.height),
+      const Radius.circular(3),
+    ), Paint()..color = Colors.white);
+  }
+
+  @override
+  bool shouldRepaint(covariant _TimingPainter oldDelegate) =>
+      value != oldDelegate.value || attempt != oldDelegate.attempt;
+}
 
 class _DuelTag extends StatelessWidget {
   const _DuelTag(this.label, {this.color = _blue});
@@ -399,9 +779,23 @@ class _DuelField extends ChangeNotifier {
   double diveX = 180;
   double diveSide = 1;
   bool active = false;
+  final art = <String, ui.Image>{};
+  int shotPoints = 0;
+  bool cleanStrike = false;
+
+  double get charge => 1 - ((clock * 1.48) % 2 - 1).abs();
+  void refresh() => notifyListeners();
+
+  @override
+  void dispose() {
+    for (final image in art.values) {
+      image.dispose();
+    }
+    super.dispose();
+  }
 
   bool get hasAim => aim != null;
-  double get roamingX => 180 + 74 * math.sin(clock * 2.55);
+  double get roamingX => 180 + 65 * math.sin(clock * 2.55) + 11 * math.sin(clock * 5.6);
   double get flight => _unit((time - kickAt) / (arrival - kickAt));
   double get dive => _smooth(_unit((time - 0.68) / 0.38));
 
@@ -424,22 +818,34 @@ class _DuelField extends ChangeNotifier {
 
   void shoot(int attempt) {
     if (active || aim == null) return;
-    target = aim!;
+    final strength = charge;
+    final error = strength - 0.74;
+    cleanStrike = error.abs() <= _timingWidth(attempt);
+    final drift = cleanStrike ? 0.0 : (math.sin(clock * 7.23) > 0 ? 1 : -1)
+        * 49 * error.abs();
+    target = aim!.translate(drift, cleanStrike ? 0 : -64 * error);
     fromX = roamingX;
     final dx = target.dx - fromX;
     diveSide = dx >= 0 ? 1 : -1;
-    final reach = 34 + attempt * 3.5;
+    final reach = 53 + attempt * 6.0 + (cleanStrike ? 0 : 31);
     diveX = (fromX + dx.clamp(-reach, reach) * 0.81)
         .clamp(_goal.left + 19, _goal.right - 19).toDouble();
     final band = Rect.fromCenter(
-      center: Offset(diveX + diveSide * 15, 137),
-      width: 56,
-      height: 68,
+      center: Offset(diveX + diveSide * 18, 127 - attempt * 2.5),
+      width: 57.0 + attempt * 4 + (cleanStrike ? 0 : 20),
+      height: 77.0 + attempt * 5 + (cleanStrike ? 0 : 14),
     );
     final mouth = _goal.deflate(6);
     outcome = !mouth.contains(target) ? _Result.miss
         : band.contains(target) ? _Result.save
         : _Result.goal;
+    final edge = math.min(
+      math.min(target.dx - mouth.left, mouth.right - target.dx),
+      math.min(target.dy - mouth.top, mouth.bottom - target.dy),
+    );
+    final corner = (target.dx - 180).abs() >= 78 && target.dy < 102;
+    shotPoints = 100 + (cleanStrike ? 50 : 0)
+        + (corner ? 40 : 0) + (_unit(1 - edge / 36) * 30).round();
     feedback = null;
     aim = null;
     time = 0;
@@ -531,6 +937,31 @@ class _DuelPainter extends CustomPainter {
   }
 
   void _drawPitch(Canvas c) {
+    final stadium = field.art['stadium'];
+    if (stadium != null) {
+      c.drawImageRect(
+        stadium,
+        Rect.fromLTWH(0, 0, stadium.width.toDouble(), stadium.height.toDouble()),
+        Offset.zero & _pitchSize,
+        Paint()..filterQuality = FilterQuality.medium,
+      );
+      for (var i = 0; i < 13; i++) {
+        final twinkle = math.sin(field.clock * 3.4 + i * 3.13);
+        if (twinkle > 0.85) {
+          final at = Offset(10 + (i * 43.7) % 340, 74 + (i * 17.3) % 56);
+          final alpha = _unit((twinkle - 0.85) * 5);
+          _oval(c, at, 2.7, 2.1, _white.withValues(alpha: alpha));
+        }
+      }
+      const lines = Color(0xBFE5FFD1);
+      _line(c, const Offset(5, 237), const Offset(355, 237), lines, 1.6);
+      _line(c, const Offset(5, 237), const Offset(42, 180), lines, 1.6);
+      _line(c, const Offset(355, 237), const Offset(318, 180), lines, 1.6);
+      c.drawArc(const Rect.fromLTWH(117, 218, 126, 42), 0, math.pi, false,
+          Paint()..color = lines..style = PaintingStyle.stroke..strokeWidth = 1.6);
+      _oval(c, _ballSpot + const Offset(0, 5), 10, 4, lines);
+      return;
+    }
     const sky = Rect.fromLTWH(0, 0, 360, 113);
     c.drawRect(sky, Paint()..shader = const LinearGradient(
       begin: Alignment.topCenter,
@@ -578,7 +1009,12 @@ class _DuelPainter extends CustomPainter {
         ? math.sin((field.time - _DuelField.arrival) * 24) *
             (1 - _unit((field.time - _DuelField.arrival) / 0.5)) * 6
         : 0.0;
-    c.drawRect(_goal, _paint..color = const Color(0x28202A36));
+    final depth = _goal.deflate(11).translate(0, 7);
+    for (final pair in [(_goal.topLeft, depth.topLeft), (_goal.topRight, depth.topRight),
+      (_goal.bottomLeft, depth.bottomLeft), (_goal.bottomRight, depth.bottomRight)]) {
+      _line(c, pair.$1, pair.$2, const Color(0x91DCEDFF), 1.6);
+    }
+    c.drawRect(depth, _paint..color = const Color(0x35202A36));
     for (var x = _goal.left + 12; x < _goal.right; x += 12) {
       final shift = pulse * math.exp(-math.pow((x - field.target.dx) / 64, 2));
       final strand = Path()
@@ -594,6 +1030,27 @@ class _DuelPainter extends CustomPainter {
     }
   }
 
+  bool _drawPlayer(
+    Canvas canvas, _Camp player, int frame, Offset foot, double height, {
+    double lean = 0,
+    bool flipped = false,
+    bool running = false,
+  }) {
+    final image = field.art[running ? 'run-${player.atlas}' : player.atlas];
+    if (image == null) return false;
+    final cell = _atlasCell(image, frame);
+    final width = height * cell.width / cell.height;
+    canvas.save();
+    canvas.translate(foot.dx, foot.dy);
+    canvas.rotate(lean);
+    if (flipped) canvas.scale(-1, 1);
+    canvas.drawImageRect(image, cell,
+      Rect.fromLTWH(-width / 2, -height, width, height),
+      Paint()..filterQuality = FilterQuality.medium);
+    canvas.restore();
+    return true;
+  }
+
   void _keeper(Canvas c) {
     final recovery = field.active
         ? _smooth(_unit((field.time - 1.35) / 0.49))
@@ -607,6 +1064,15 @@ class _DuelPainter extends CustomPainter {
         : 0.0;
     final y = 151 - math.sin(d * math.pi * 0.80) * 14 + landing * 11;
     _oval(c, Offset(x, 175), 37 + d * 18, 6, const Color(0x550C1F2E));
+    final diving = d > 0.24;
+    final foot = Offset(x + (diving ? side * 16 * d : 0),
+        diving ? 168 - math.sin(d * math.pi) * 22 + 7 * landing
+            : 176 + run.abs() * 2);
+    if (_drawPlayer(c, field.camp.rival, diving ? 5 : 4, foot, 67,
+        lean: diving ? -side * (1 - d) * 0.42 : run * 0.045,
+        flipped: side < 0 && diving)) {
+      return;
+    }
     _athlete(
       c, Offset(x, y),
       jersey: const Color(0xFFF6BC4C),
@@ -635,6 +1101,18 @@ class _DuelPainter extends CustomPainter {
     final y = _mix(307, 276, step)
         - math.sin(step * math.pi) * stride.abs() * 7;
     _oval(c, Offset(x, y + 24), 42, 9, const Color(0x55091D1B));
+    if (field.active && t < 0.33 &&
+        _drawPlayer(c, field.camp, (t * 15).floor() % 4,
+            Offset(x, y + 24 - stride.abs() * 3), 101 - step * 10,
+            lean: -0.08, running: true)) {
+      return;
+    }
+    final frame = !field.active ? 0 : t < 0.47 ? 1 : t < 0.63 ? 2 : 3;
+    final foot = Offset(x + (frame == 2 ? 8 : 0), y + 24 - (frame == 2 ? 8 : 0));
+    if (_drawPlayer(c, field.camp, frame, foot, 103 - step * 12,
+        lean: frame == 1 ? stride * 0.10 : 0.0)) {
+      return;
+    }
     _athlete(
       c, Offset(x, y),
       jersey: field.camp.color,
@@ -673,10 +1151,19 @@ class _DuelPainter extends CustomPainter {
         at += Offset(0, after * 23);
       }
     }
+    if (f > 0 && f < 0.20 && field.cleanStrike) {
+      final spark = Paint()..color = const Color(0xFFFFD27E)
+          .withValues(alpha: 0.88 * (1 - f / 0.20));
+      for (var i = 0; i < 7; i++) {
+        final angle = i * math.pi * 2 / 7;
+        final end = _ballSpot + Offset(math.cos(angle), math.sin(angle)) * (10 + f * 95);
+        c.drawCircle(end, 1.6, spark);
+      }
+    }
     if (f > 0 && f < 1) {
       for (var i = 3; i >= 1; i--) {
         _oval(c, _ballAt(_unit(f - i * 0.036)), radius * (1.9 - i * 0.32),
-            radius * (1.9 - i * 0.32), _white.withValues(alpha: 0.42 / i));
+            radius * (1.9 - i * 0.32), (field.cleanStrike ? const Color(0xFFFFDEA4) : _white).withValues(alpha: 0.42 / i));
       }
     }
     c.save();
@@ -699,6 +1186,8 @@ class _DuelPainter extends CustomPainter {
     _drawPitch(canvas);
     _drawNet(canvas);
     _keeper(canvas);
+    _line(canvas, _goal.topLeft.translate(2, 2), _goal.topRight.translate(2, 2),
+        const Color(0xFF71889B), 7);
     _line(canvas, _goal.topLeft, _goal.topRight, _white, 5);
     _line(canvas, _goal.topLeft, _goal.bottomLeft, _white, 5);
     _line(canvas, _goal.topRight, _goal.bottomRight, _white, 5);

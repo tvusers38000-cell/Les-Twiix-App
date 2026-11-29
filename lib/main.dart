@@ -6403,49 +6403,54 @@ class TwiixArcadePage extends StatelessWidget {
     title: 'Arcade Les Twiix',
     children: [
       const Text(
-        'Choisis ton terrain de jeu.',
+        'Fais défiler pour choisir ton jeu.',
         style: TextStyle(color: Colors.white70),
       ),
-      const SizedBox(height: 16),
-      _arcadeCard(
-        context,
-        title: 'La Mascotte Run',
-        subtitle: 'Course, obstacles et records',
-        icon: Icons.pets_rounded,
-        color: pink,
-        page: const MascotteRunPage(),
-      ),
-      const SizedBox(height: 12),
-      _arcadeCard(
-        context,
-        title: 'Le Duel des Twiix',
-        subtitle: 'Marseille × Paris · 5 tirs au but',
-        icon: Icons.sports_soccer,
-        color: const Color(0xFF49CFFF),
-        page: const TwiixDuelPage(),
+      const SizedBox(height: 18),
+      TwiixPosterCarousel(
+        height: (MediaQuery.sizeOf(context).height * 0.54)
+            .clamp(300.0, 480.0).toDouble(),
+        children: [
+          _cover(
+            context,
+            title: 'La Mascotte Run',
+            eyebrow: 'COURSE • RECORDS',
+            subtitle: 'Sauts, ballons et road trip',
+            asset: 'mascotte_run_cover.webp',
+            color: pink,
+            page: const MascotteRunPage(),
+          ),
+          _cover(
+            context,
+            title: 'Le Duel des Twiix',
+            eyebrow: 'FOOT • RIVALITÉ',
+            subtitle: 'Marseille × Paris · Tirs au but',
+            asset: 'duel_cover.webp',
+            color: const Color(0xFF49CFFF),
+            page: const TwiixDuelPage(),
+          ),
+        ],
       ),
     ],
   );
 
-  Widget _arcadeCard(
+  Widget _cover(
     BuildContext context, {
     required String title,
+    required String eyebrow,
     required String subtitle,
-    required IconData icon,
+    required String asset,
     required Color color,
     required Widget page,
-  }) => Card(
-    color: color.withValues(alpha: 0.12),
-    clipBehavior: Clip.antiAlias,
-    child: ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
-      leading: Icon(icon, color: color, size: 29),
-      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w900)),
-      subtitle: Text(subtitle),
-      trailing: Icon(Icons.play_arrow_rounded, color: color),
-      onTap: () => Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => page),
-      ),
+  }) => TwiixPosterCard(
+    title: title,
+    eyebrow: eyebrow,
+    subtitle: subtitle,
+    accent: color,
+    visual: Image.asset('assets/images/$asset', fit: BoxFit.cover,
+        alignment: Alignment.topCenter, excludeFromSemantics: true),
+    onTap: () => Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => page),
     ),
   );
 }

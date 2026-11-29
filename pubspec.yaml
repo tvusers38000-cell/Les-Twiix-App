@@ -34,6 +34,10 @@ flutter:
     - assets/images/boutique_twiix.webp
     - assets/images/mascotte_run_frame.webp
     - assets/images/mascotte_run_cover.webp
+    - assets/images/duel_cover.webp
+    - assets/images/duel_stadium.webp
+    - assets/images/duel_gauche.webp
+    - assets/images/duel_droit.webp
     - assets/images/mascotte_run_grenoble.png
     - assets/images/mascotte_run_marseille.png
     - assets/images/mascotte_run_paris.png
