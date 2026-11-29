@@ -3,6 +3,7 @@ import 'dart:convert';
 // Keep compatibility with Flutter versions that bundle Material.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -11,6 +12,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'firebase_options.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'notification_service.dart';
+import 'web_live_calendar_stub.dart'
+    if (dart.library.js_interop) 'web_live_calendar.dart';
 import 'live_reminder_reward.dart';
 import 'live_presence_reward.dart';
 import 'loyal_qg_reward.dart';
@@ -54,6 +57,21 @@ Future<void> activateLiveReminder(
         content: Text('Le live commence dans moins de 15 minutes.'),
       ),
     );
+    return;
+  }
+
+  if (kIsWeb) {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      downloadLiveCalendar(liveAt: liveAt, title: live.title);
+      messenger.showSnackBar(const SnackBar(
+        content: Text('Ouvre le fichier téléchargé et ajoute l’événement à ton calendrier.'),
+      ));
+    } catch (_) {
+      messenger.showSnackBar(const SnackBar(
+        content: Text('Impossible d’exporter le rappel calendrier.'),
+      ));
+    }
     return;
   }
 
@@ -167,9 +185,13 @@ Future<FirebaseApp> _ensureStartupFirebase() {
 
 Future<FirebaseApp> _initializeStartupFirebase() async {
   try {
-    return await Firebase.initializeApp(
-      options: DefaultFirebaseOptions.currentPlatform,
-    );
+    final options = kIsWeb
+        ? DefaultFirebaseOptions.webFromConfig(
+            jsonDecode(await rootBundle.loadString('assets/config/firebase_web.json', cache: false))
+                as Map<String, Object?>,
+          )
+        : DefaultFirebaseOptions.currentPlatform;
+    return await Firebase.initializeApp(options: options);
   } catch (_) {
     _startupFirebase = null;
     rethrow;
@@ -188,7 +210,9 @@ Future<void> _runStartupTask(
 }
 
 Future<void> _finishStartup(TwiixState state) async {
-  await _runStartupTask('notifications', NotificationService.initialize);
+  if (!kIsWeb) {
+    await _runStartupTask('notifications', NotificationService.initialize);
+  }
   await _runStartupTask('visite QG', () async {
     await recordQGVisit();
   });
@@ -239,6 +263,11 @@ class _TwiixStartupState extends State<TwiixStartup> {
       await _ensureStartupFirebase()
           .timeout(const Duration(seconds: 15));
 
+      if (kIsWeb) {
+        // Wait until Firebase has restored the browser session before creating a guest.
+        await FirebaseAuth.instance.authStateChanges().first
+            .timeout(const Duration(seconds: 15));
+      }
       if (FirebaseAuth.instance.currentUser == null) {
         _anonymousSignIn ??= _signInIfNeeded();
         await _anonymousSignIn!
@@ -264,9 +293,9 @@ class _TwiixStartupState extends State<TwiixStartup> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error =
-            'Ouverture impossible pour le moment. '
-            'Vérifie ta connexion puis réessaie.';
+        _error = kIsWeb && error is FormatException
+            ? 'Cette bêta n’est pas encore connectée à Les Twiix.'
+            : 'Ouverture impossible pour le moment. Vérifie ta connexion puis réessaie.';
       });
     }
   }
@@ -1619,7 +1648,7 @@ class LivesPage extends StatelessWidget {
   final TwiixState state;
   const LivesPage({super.key, required this.state});
   @override Widget build(BuildContext context) => PageFrame(title: 'Planning des lives', children: [
-    ...state.lives.where((l) => l.scheduledAt == null || l.scheduledAt!.isAfter(DateTime.now())).map((l) => Padding(padding: const EdgeInsets.only(bottom: 10), child: InfoCard(icon: Icons.live_tv, title: '${l.day} • ${l.time}', subtitle: l.title, trailing: 'Rappel', onTrailingTap: () => activateLiveReminder(context, l)))),
+    ...state.lives.where((l) => l.scheduledAt == null || l.scheduledAt!.isAfter(DateTime.now())).map((l) => Padding(padding: const EdgeInsets.only(bottom: 10), child: InfoCard(icon: Icons.live_tv, title: '${l.day} • ${l.time}', subtitle: l.title, trailing: kIsWeb ? 'Calendrier' : 'Rappel', onTrailingTap: () => activateLiveReminder(context, l)))),
   ]);
 }
 
@@ -4930,11 +4959,12 @@ class AdminPage extends StatelessWidget {
     body: ListenableBuilder(listenable: state, builder: (context, _) => ListView(padding: const EdgeInsets.all(16), children: [
       Container(padding: const EdgeInsets.all(16), decoration: cardDecoration(), child: SwitchListTile(contentPadding: EdgeInsets.zero, value: state.isLive, onChanged: state.setLive, title: const Text('Statut LIVE', style: TextStyle(fontWeight: FontWeight.w900)), subtitle: Text(state.isLive ? 'La communauté voit “EN LIVE”.' : 'La communauté voit “HORS LIVE”.'))),
       const SizedBox(height: 12),
-      AdminAction(
-        icon: Icons.copy,
-        title: 'Copier mon jeton FCM',
-        onTap: () => _copyFcmToken(context),
-      ),
+      if (!kIsWeb)
+        AdminAction(
+          icon: Icons.copy,
+          title: 'Copier mon jeton FCM',
+          onTap: () => _copyFcmToken(context),
+        ),
       AdminAction(icon: Icons.campaign, title: 'Publier une actualité', onTap: () => _newsDialog(context, state)),
       AdminAction(icon: Icons.delete_outline, title: 'Gérer les actualités', onTap: () => _manageNewsDialog(context, state)),
       AdminAction(icon: Icons.calendar_month, title: 'Ajouter un live', onTap: () => _liveDialog(context, state)),
@@ -8818,7 +8848,7 @@ class _MascotteRunPlayPageState
 
       await _musicPlayer.play(
         AssetSource(
-          'audio/mascotte_run_music.ogg',
+          kIsWeb ? 'audio/mascotte_run_music.m4a' : 'audio/mascotte_run_music.ogg',
         ),
       );
     } catch (error) {

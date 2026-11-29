@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <base href="$FLUTTER_BASE_HREF">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#101116">
+  <meta name="description" content="Bêta web de l’application communautaire Les Twiix.">
+  <meta name="apple-mobile-web-app-title" content="Les Twiix">
+  <link rel="apple-touch-icon" href="icons/Icon-180.png">
+  <link rel="icon" type="image/png" href="icons/Icon-192.png">
+  <link rel="manifest" href="manifest.json">
+  <title>Les Twiix</title>
+  <style>
+    html, body { margin: 0; background: #101116; color: white; }
+    #twiix-loading {
+      position: fixed; inset: 0; display: grid; place-content: center;
+      text-align: center; font: 18px system-ui, sans-serif;
+    }
+    #twiix-loading img { width: 88px; height: 88px; margin: 0 auto 14px; }
+  </style>
+</head>
+<body>
+  <div id="twiix-loading" role="status">
+    <img src="icons/Icon-192.png" alt="">
+    Ouverture du QG…
+  </div>
+  <script>
+    window.addEventListener('flutter-first-frame', () =>
+      document.getElementById('twiix-loading')?.remove(), { once: true });
+  </script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>

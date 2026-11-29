@@ -5,7 +5,7 @@ import 'package:flutter/foundation.dart'
 class DefaultFirebaseOptions {
   static FirebaseOptions get currentPlatform {
     if (kIsWeb) {
-      throw UnsupportedError('Firebase Web non configuré.');
+      throw UnsupportedError('Utiliser la configuration Firebase Web.');
     }
 
     switch (defaultTargetPlatform) {
@@ -16,6 +16,39 @@ class DefaultFirebaseOptions {
       default:
         throw UnsupportedError('Plateforme non configurée pour Firebase.');
     }
+  }
+
+  /// Loaded from an asset so the beta can be configured without recompiling.
+  static FirebaseOptions webFromConfig(Map<String, Object?> config) {
+    String requiredString(String key) {
+      final value = config[key];
+      if (value is! String || value.trim().isEmpty) {
+        throw FormatException(
+          'Configuration Firebase Web : champ $key manquant.',
+        );
+      }
+      return value.trim();
+    }
+
+    final appId = requiredString('appId');
+    final sender = requiredString('messagingSenderId');
+    final project = requiredString('projectId');
+    if (project != android.projectId ||
+        !appId.startsWith('1:$sender:web:') ||
+        sender != android.messagingSenderId) {
+      throw const FormatException(
+        'Configuration Firebase Web Les Twiix invalide.',
+      );
+    }
+
+    return FirebaseOptions(
+      apiKey: requiredString('apiKey'),
+      appId: appId,
+      messagingSenderId: sender,
+      projectId: project,
+      authDomain: requiredString('authDomain'),
+      storageBucket: config['storageBucket'] as String?,
+    );
   }
 
   static const FirebaseOptions android = FirebaseOptions(
