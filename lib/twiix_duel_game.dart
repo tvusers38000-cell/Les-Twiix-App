@@ -10,6 +10,9 @@ import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:audioplayers/audioplayers.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+import 'twiix_duel_leaderboard.dart';
 
 const _blue = Color(0xFF49CFFF);
 const _red = Color(0xFFFF4A82);
@@ -65,6 +68,8 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
   _Result? _lastResult;
   final _audio = _DuelAudio();
   final _career = _DuelCareer();
+  final _leaderboard = TwiixDuelLeaderboard();
+  String? _runPlayerUid;
   bool _showSelection = false;
   bool _careerReady = false;
   bool _muted = false;
@@ -103,6 +108,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       }
     });
     unawaited(_loadRecords());
+    unawaited(_syncLeaderboard());
     unawaited(_loadArt());
   }
 
@@ -196,7 +202,22 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
     }
   }
 
+  Future<void> _syncLeaderboard({String? playerUid, int? streak}) async {
+    final uid = playerUid ?? TwiixDuelLeaderboard.playerUid;
+    if (uid == null) return;
+    try {
+      if (streak == null) {
+        await _leaderboard.sync(uid);
+      } else {
+        await _leaderboard.submit(uid, streak);
+      }
+    } catch (_) {
+      // The personal result stays available even if Firestore is offline.
+    }
+  }
+
   void _start(_Camp camp, {bool showIntro = true}) {
+    _runPlayerUid = TwiixDuelLeaderboard.playerUid;
     setState(() {
       _camp = camp;
       _lastResult = null;
@@ -240,6 +261,10 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
     if (newStreakRecord) unawaited(_saveRecord(camp.recordKey, nextStreak));
     if (newPointsRecord) unawaited(_saveRecord(camp.pointsKey, score));
     if (!goal) {
+      final uid = _runPlayerUid;
+      if (uid != null && nextStreak > 0) {
+        unawaited(_syncLeaderboard(playerUid: uid, streak: nextStreak));
+      }
       _ticker.stop();
       _syncMusic();
     }
@@ -278,7 +303,11 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
     _previous = null;
-    if (!_foreground) _audio.stopEffect();
+    if (!_foreground) {
+      _audio.stopEffect();
+    } else {
+      unawaited(_syncLeaderboard());
+    }
     _syncMusic();
   }
 
@@ -316,6 +345,9 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       math.max(_records[_Camp.marseille] ?? 0, _records[_Camp.paris] ?? 0);
 
   Future<void> _openHubPanel(_HubPanel panel) async {
+    final isRanking = panel == _HubPanel.ranking;
+    final scores = isRanking ? _leaderboard.watchTop() : null;
+    if (isRanking) unawaited(_syncLeaderboard());
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -324,14 +356,48 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       builder: (sheet) => SafeArea(
         child: FractionallySizedBox(
           heightFactor: 0.78,
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(18, 0, 18, 25),
-            children: [
-              Text(panel.label, style: _display(27)),
-              const SizedBox(height: 16),
-              ..._panelContent(sheet, panel),
-            ],
-          ),
+          child: scores == null
+              ? ListView(
+                  padding: const EdgeInsets.fromLTRB(18, 0, 18, 25),
+                  children: [
+                    Text(panel.label, style: _display(27)),
+                    const SizedBox(height: 16),
+                    ..._panelContent(sheet, panel),
+                  ],
+                )
+              : DefaultTabController(
+                  length: 2,
+                  child: Column(
+                    children: [
+                      Text(panel.label, style: _display(27)),
+                      const TabBar(
+                        tabs: [
+                          Tab(text: 'Communauté'),
+                          Tab(text: 'Mes séries'),
+                        ],
+                      ),
+                      Expanded(
+                        child: TabBarView(
+                          children: [
+                            ListView(
+                              padding: const EdgeInsets.all(18),
+                              children: [
+                                _DuelCommunityTop(
+                                  scores: scores,
+                                  playerUid: TwiixDuelLeaderboard.playerUid,
+                                ),
+                              ],
+                            ),
+                            ListView(
+                              padding: const EdgeInsets.all(18),
+                              children: _panelContent(sheet, panel),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
         ),
       ),
     );
@@ -342,7 +408,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
     switch (panel) {
       case _HubPanel.ranking:
         return [
-          const Text('Tes 10 meilleures séries · Sur ce téléphone',
+          const Text('Tes 10 meilleures séries sur ce téléphone',
               style: TextStyle(color: Colors.white70)),
           const SizedBox(height: 10),
           if (_career.runs.isEmpty)
@@ -669,6 +735,78 @@ enum _DuelKit {
   final String label;
   final Color tint;
   final int requiredStreak;
+}
+
+class _DuelCommunityTop extends StatelessWidget {
+  const _DuelCommunityTop({required this.scores, required this.playerUid});
+
+  final Stream<QuerySnapshot<Map<String, dynamic>>> scores;
+  final String? playerUid;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Classement communautaire', style: _display(21)),
+        const SizedBox(height: 6),
+        Text(
+          playerUid == null
+              ? 'Connecte-toi à ton compte Twiix pour publier tes prochaines séries.'
+              : 'Top 50 · Une meilleure série par joueur, tous camps confondus.',
+          style: const TextStyle(color: Colors.white70),
+        ),
+        const SizedBox(height: 12),
+        StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          stream: scores,
+          builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return const Text('Classement en ligne indisponible pour le moment.');
+            }
+            final data = snapshot.data;
+            if (data == null) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (data.docs.isEmpty) {
+              return Text(
+                data.metadata.isFromCache
+                    ? 'Classement en attente de connexion.'
+                    : 'Personne au classement pour l’instant. À toi d’ouvrir le score !',
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (data.metadata.isFromCache)
+                  const Text('Dernier classement chargé'),
+                for (final (index, record) in data.docs.indexed)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: CircleAvatar(
+                      backgroundColor: index < 3 ? _blue : null,
+                      foregroundColor: index < 3 ? _navy : null,
+                      child: Text('${index + 1}'),
+                    ),
+                    title: Text(
+                      record.data()['pseudo'] as String? ?? 'Membre Twiix',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: record.id == playerUid ? const Text('Toi') : null,
+                    trailing: Text(
+                      record.data()['bestStreak'] == 1
+                          ? '1 but'
+                          : '${record.data()['bestStreak']} buts',
+                      style: _display(18),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
 }
 
 class _DuelRun {

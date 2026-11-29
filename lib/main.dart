@@ -21,6 +21,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'mascotte_run_game.dart';
 import 'twiix_duel_game.dart';
+import 'twiix_duel_leaderboard.dart';
 
 
 Future<void> activateLiveReminder(
@@ -3643,6 +3644,9 @@ class ProfilePage extends StatelessWidget {
     final firestore = FirebaseFirestore.instance;
     final uid = user.uid;
     final userRef = firestore.collection('users').doc(uid);
+
+    await firestore.collection(TwiixDuelLeaderboard.collection).doc(uid).delete();
+    await TwiixDuelLeaderboard.discardPending(uid);
 
     await _deleteCollection(userRef.collection('badges'));
     await _deleteCollection(userRef.collection('progress'));
