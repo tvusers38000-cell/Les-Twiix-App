@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:audioplayers/audioplayers.dart';
 
 const _blue = Color(0xFF49CFFF);
 const _red = Color(0xFFFF4A82);
@@ -23,8 +24,8 @@ enum _Camp {
   const _Camp(this.label, this.color);
   final String label;
   final Color color;
-  String get recordKey => 'twiix_duel_record_$name';
-  String get pointsKey => 'twiix_duel_points_$name';
+  String get recordKey => 'twiix_duel_sudden_streak_$name';
+  String get pointsKey => 'twiix_duel_sudden_points_$name';
   String get twiix => this == marseille ? 'Twiix Gauche' : 'Twiix Droit';
   String get atlas => this == marseille ? 'gauche' : 'droit';
   _Camp get rival => this == marseille ? paris : marseille;
@@ -54,13 +55,19 @@ class TwiixDuelPage extends StatefulWidget {
 }
 
 class _TwiixDuelPageState extends State<TwiixDuelPage>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final Ticker _ticker;
   late final _DuelField _field;
   Duration? _previous;
   SharedPreferences? _prefs;
   final _records = <_Camp, int>{};
-  final _shots = <_Result>[];
+  _Result? _lastResult;
+  final _audio = _DuelAudio();
+  bool _muted = false;
+  bool _foreground = true;
+  bool _soundPreferenceChanged = false;
+  bool get _done => _lastResult != null && _lastResult != _Result.goal;
+  int get _stage => math.min(_streak, 8);
   final _pointRecords = <_Camp, int>{};
   int _points = 0;
   int _streak = 0;
@@ -69,16 +76,23 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
   bool _loadingArt = true;
   _Camp? _camp;
   bool _shooting = false;
-  int get _goals => _shots.where((shot) => shot == _Result.goal).length;
 
   @override
   void initState() {
     super.initState();
-    _field = _DuelField(_finishShot);
+    WidgetsBinding.instance.addObserver(this);
+    final state = WidgetsBinding.instance.lifecycleState;
+    _foreground = state == null || state == AppLifecycleState.resumed;
+    _field = _DuelField(
+      _finishShot,
+      () => _playEffect('kick'),
+      (result) => _playEffect(result.name),
+    );
     _ticker = createTicker((elapsed) {
       final previous = _previous;
       _previous = elapsed;
       if (previous != null) {
+        if (!_foreground) return;
         final dt = (elapsed - previous).inMicroseconds / 1000000;
         _field.step(math.min(dt, 0.05));
         if (_intro && _field.clock >= 3.25) _skipIntro();
@@ -113,10 +127,9 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
 
     await Future.wait([
       load('stadium', 'duel_stadium.webp'),
+      load('rear', 'duel_shooter_rear.webp'),
       for (final camp in _Camp.values)
         load(camp.atlas, 'duel_${camp.atlas}.webp'),
-      for (final camp in _Camp.values)
-        load('run-${camp.atlas}', 'mascotte_twiix_${camp.atlas}_motion.webp'),
     ]);
     if (mounted) setState(() => _loadingArt = false);
   }
@@ -133,6 +146,9 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       if (!mounted) return;
       _prefs = prefs;
       setState(() {
+        if (!_soundPreferenceChanged) {
+          _muted = prefs.getBool('twiix_duel_muted') ?? false;
+        }
         for (final camp in _Camp.values) {
           _pointRecords[camp] = math.max(
             _pointRecords[camp] ?? 0, prefs.getInt(camp.pointsKey) ?? 0,
@@ -143,56 +159,93 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
           );
         }
       });
-      for (final camp in _Camp.values) {
-        if (_records[camp]! > (prefs.getInt(camp.recordKey) ?? 0)) {
-          await prefs.setInt(camp.recordKey, _records[camp]!);
-        }
-      }
+      _syncMusic();
     } catch (_) {
       // A local storage failure should not interrupt the match.
     }
   }
 
-  void _start(_Camp camp) {
+  void _start(_Camp camp, {bool showIntro = true}) {
     setState(() {
       _camp = camp;
-      _shots.clear();
+      _lastResult = null;
       _shooting = false;
       _points = 0;
       _streak = 0;
       _lastPoints = 0;
-      _intro = true;
+      _intro = showIntro;
       _field.reset(camp);
     });
     if (!_ticker.isActive) {
       _previous = null;
       _ticker.start();
     }
+    _syncMusic();
   }
 
   void _finishShot(_Result result) {
     if (!mounted) return;
-    setState(() {
-      _shots.add(result);
-      _streak = result == _Result.goal ? _streak + 1 : 0;
-      _lastPoints = result == _Result.goal
-          ? _field.shotPoints + (_streak - 1) * 25
-          : 0;
-      _points += _lastPoints;
-      _shooting = false;
-    });
     final camp = _camp!;
-    if (_shots.length == 5) {
+    final goal = result == _Result.goal;
+    final nextStreak = _streak + (goal ? 1 : 0);
+    final nextPoints = goal
+        ? _field.shotPoints + math.min(nextStreak - 1, 12) * 25
+        : 0;
+    final score = _points + nextPoints;
+    final newStreakRecord = goal && nextStreak > (_records[camp] ?? 0);
+    final newPointsRecord = goal && score > (_pointRecords[camp] ?? 0);
+    setState(() {
+      _lastResult = result;
+      _streak = nextStreak;
+      _lastPoints = nextPoints;
+      _points = score;
+      _shooting = false;
+      if (newStreakRecord) _records[camp] = nextStreak;
+      if (newPointsRecord) _pointRecords[camp] = score;
+    });
+    if (newStreakRecord) unawaited(_saveRecord(camp.recordKey, nextStreak));
+    if (newPointsRecord) unawaited(_saveRecord(camp.pointsKey, score));
+    if (!goal) {
       _ticker.stop();
-      if (_goals > (_records[camp] ?? 0)) {
-        setState(() => _records[camp] = _goals);
-        unawaited(_saveRecord(camp.recordKey, _goals));
-      }
-      if (_points > (_pointRecords[camp] ?? 0)) {
-        setState(() => _pointRecords[camp] = _points);
-        unawaited(_saveRecord(camp.pointsKey, _points));
-      }
+      _syncMusic();
     }
+  }
+
+  void _syncMusic() {
+    _audio.setMusic(_foreground && !_muted && _camp != null && !_done);
+  }
+
+  void _playEffect(String event) {
+    if (!_muted && _foreground) _audio.playEffect(event);
+  }
+
+  void _toggleAudio() {
+    setState(() {
+      _muted = !_muted;
+      _soundPreferenceChanged = true;
+    });
+    if (_muted) _audio.stopEffect();
+    _syncMusic();
+    unawaited(_storeAudioPreference(_muted));
+  }
+
+  Future<void> _storeAudioPreference(bool muted) async {
+    try {
+      final prefs = _prefs ?? await SharedPreferences.getInstance();
+      if (mounted && _muted == muted) {
+        await prefs.setBool('twiix_duel_muted', muted);
+      }
+    } catch (_) {
+      // Keep the current session's preference.
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    _previous = null;
+    if (!_foreground) _audio.stopEffect();
+    _syncMusic();
   }
 
   Future<void> _saveRecord(String key, int score) async {
@@ -207,39 +260,48 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
   }
 
   void _shoot() {
-    if (_shooting || _shots.length == 5 || !_field.hasAim) return;
+    if (_shooting || _done || !_field.hasAim || _intro) return;
     setState(() => _shooting = true);
-    _field.shoot(_shots.length);
+    _field.shoot(_stage);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _ticker.dispose();
     _field.dispose();
+    _audio.close();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final camp = _camp;
-    final last = _shots.isEmpty ? null : _shots.last;
-    final done = _shots.length == 5;
+    final last = _lastResult;
+    final done = _done;
     return Scaffold(
       backgroundColor: _navy,
       appBar: AppBar(
         backgroundColor: _navy,
         title: const Text('Le Duel des Twiix'),
+        actions: [
+          IconButton(
+            onPressed: _toggleAudio,
+            tooltip: _muted ? 'Activer le son' : 'Couper le son',
+            icon: Icon(_muted ? Icons.volume_off_rounded : Icons.volume_up_rounded),
+          ),
+        ],
       ),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
           children: [
             if (camp == null) ...[
-              const _DuelTag('RIVALITÉ • TIRS AU BUT'),
+              const _DuelTag('RIVALITÉ • MORT SUBITE'),
               const SizedBox(height: 14),
               Text('Choisis ton camp', style: _display(34)),
               const SizedBox(height: 8),
-              const Text('Vise, puis frappe dans la zone dorée.',
+              const Text('Enchaîne les buts : un arrêt ou un tir hors cadre met fin à la série.',
                   style: TextStyle(color: Colors.white70)),
               const SizedBox(height: 16),
               TwiixPosterCarousel(
@@ -249,7 +311,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
                     TwiixPosterCard(
                       title: team.twiix,
                       eyebrow: team.label.toUpperCase(),
-                      subtitle: '${_records[team] ?? 0}/5 buts  •  ${_pointRecords[team] ?? 0} pts',
+                      subtitle: 'Série record : ${_records[team] ?? 0}  •  ${_pointRecords[team] ?? 0} pts',
                       accent: team.color,
                       visual: _CampPortrait(camp: team),
                       onTap: _loadingArt ? null : () => _start(team),
@@ -274,28 +336,19 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
                 children: [
                   Expanded(child: _DuelTag(camp.label.toUpperCase(), color: camp.color)),
                   const SizedBox(width: 8),
-                  Text('Record  ${_pointRecords[camp] ?? 0} pts', style: _display(15)),
+                  Text('Record · ${_records[camp] ?? 0} buts', style: _display(15)),
                 ],
               ),
               const SizedBox(height: 10),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Expanded(child: Text('$_points pts · $_goals/5', style: _display(22))),
-                  Row(
-                    children: List.generate(5, (i) {
-                      final result = i < _shots.length ? _shots[i] : null;
-                      return Padding(
-                        padding: const EdgeInsets.only(left: 5),
-                        child: Icon(
-                          result?.icon ?? Icons.circle_outlined,
-                          size: 18,
-                          color: result?.color ?? Colors.white30,
-                          semanticLabel: result?.label ?? 'Tir à jouer',
-                        ),
-                      );
-                    }),
-                  ),
+                  Expanded(child: Text('$_streak ${_streak == 1 ? 'but' : 'buts'}', style: _display(25))),
+                  if (last != null) ...[
+                    Icon(last.icon, size: 18, color: last.color),
+                    const SizedBox(width: 6),
+                  ],
+                  Text('$_points pts', style: _display(16, color: Colors.white70)),
                 ],
               ),
               const SizedBox(height: 10),
@@ -337,12 +390,12 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
                 ),
               if (done) ...[
                 Text(
-                  _goals == 5 ? 'CARTON PLEIN !' : 'SÉANCE TERMINÉE',
+                  'FIN DE SÉRIE · $_streak ${_streak == 1 ? 'BUT' : 'BUTS'}',
                   style: _display(25, color: camp.color),
                 ),
                 const SizedBox(height: 8),
                 FilledButton.icon(
-                  onPressed: () => _start(camp),
+                  onPressed: () => _start(camp, showIntro: false),
                   icon: const Icon(Icons.replay),
                   label: const Text('Rejouer'),
                 ),
@@ -350,6 +403,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
                   onPressed: () {
                     _ticker.stop();
                     setState(() => _camp = null);
+                    _syncMusic();
                   },
                   child: const Text('Changer de camp'),
                 ),
@@ -366,7 +420,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
                   AnimatedBuilder(
                     animation: _field,
                     builder: (context, _) => CustomPaint(
-                      painter: _TimingPainter(_field.charge, _shots.length),
+                      painter: _TimingPainter(_field.charge, _stage),
                       child: const SizedBox(height: 16, width: double.infinity),
                     ),
                   ),
@@ -379,7 +433,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
                   ),
                   onPressed: !_shooting && _field.hasAim ? _shoot : null,
                   icon: const Icon(Icons.sports_soccer),
-                  label: Text('Frapper  ·  Tir ${_shots.length + 1}/5'),
+                  label: Text('Frapper  ·  Tir ${_streak + 1}'),
                 ),
               ],
             ],
@@ -651,7 +705,7 @@ class _RivalIntro extends StatelessWidget {
   }
 }
 
-double _timingWidth(int attempt) => 0.116 - attempt * 0.014;
+double _timingWidth(int attempt) => math.max(0.047, 0.116 - attempt * 0.010);
 
 class _TimingPainter extends CustomPainter {
   const _TimingPainter(this.value, this.attempt);
@@ -761,9 +815,70 @@ class _TouchlineReaction extends StatelessWidget {
   }
 }
 
+class _DuelAudio {
+  final _music = AudioPlayer();
+  final _effects = AudioPlayer();
+  Future<void> _musicQueue = Future<void>.value();
+  Future<void> _effectsQueue = Future<void>.value();
+  bool _wantsMusic = false;
+  bool _closed = false;
+
+  Future<void> _safely(Future<void> Function() task) async {
+    try {
+      await task();
+    } catch (error) {
+      debugPrint('Son du Duel : $error');
+    }
+  }
+
+  void setMusic(bool active) {
+    if (_closed || active == _wantsMusic) return;
+    _wantsMusic = active;
+    _musicQueue = _musicQueue.then((_) => _safely(() async {
+      if (_closed || active != _wantsMusic) return;
+      if (active) {
+        await _music.setReleaseMode(ReleaseMode.loop);
+        if (!_closed && _wantsMusic) {
+          await _music.play(AssetSource('audio/duel/ambiance.m4a'), volume: 0.20);
+        }
+      } else {
+        await _music.stop();
+      }
+    }));
+  }
+
+  void playEffect(String event) {
+    if (_closed) return;
+    _effectsQueue = _effectsQueue.then((_) => _safely(() async {
+      if (_closed) return;
+      await _effects.stop();
+      if (!_closed) {
+        await _effects.play(
+          AssetSource('audio/duel/$event.wav'),
+          volume: event == 'goal' ? 0.59 : 0.50,
+        );
+      }
+    }));
+  }
+
+  void stopEffect() {
+    if (_closed) return;
+    _effectsQueue = _effectsQueue.then((_) => _safely(_effects.stop));
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    unawaited(_musicQueue.then((_) => _safely(_music.dispose)));
+    unawaited(_effectsQueue.then((_) => _safely(_effects.dispose)));
+  }
+}
+
 class _DuelField extends ChangeNotifier {
-  _DuelField(this.onShot);
+  _DuelField(this.onShot, this.onKick, this.onArrival);
   final ValueChanged<_Result> onShot;
+  final VoidCallback onKick;
+  final ValueChanged<_Result> onArrival;
 
   static const kickAt = 0.53;
   static const arrival = 1.06;
@@ -783,7 +898,8 @@ class _DuelField extends ChangeNotifier {
   int shotPoints = 0;
   bool cleanStrike = false;
 
-  double get charge => 1 - ((clock * 1.48) % 2 - 1).abs();
+  int stage = 0;
+  double get charge => 1 - ((clock * (1.48 + stage * 0.08)) % 2 - 1).abs();
   void refresh() => notifyListeners();
 
   @override
@@ -801,6 +917,7 @@ class _DuelField extends ChangeNotifier {
 
   void reset(_Camp selection) {
     camp = selection;
+    stage = 0;
     clock = 0;
     time = 0;
     aim = null;
@@ -827,13 +944,13 @@ class _DuelField extends ChangeNotifier {
     fromX = roamingX;
     final dx = target.dx - fromX;
     diveSide = dx >= 0 ? 1 : -1;
-    final reach = 53 + attempt * 6.0 + (cleanStrike ? 0 : 31);
+    final reach = 53 + attempt * 3.9 + (cleanStrike ? 0 : 31);
     diveX = (fromX + dx.clamp(-reach, reach) * 0.81)
         .clamp(_goal.left + 19, _goal.right - 19).toDouble();
     final band = Rect.fromCenter(
-      center: Offset(diveX + diveSide * 18, 127 - attempt * 2.5),
-      width: 57.0 + attempt * 4 + (cleanStrike ? 0 : 20),
-      height: 77.0 + attempt * 5 + (cleanStrike ? 0 : 14),
+      center: Offset(diveX + diveSide * 18, 127 - attempt * 1.3),
+      width: 57.0 + attempt * 2.3 + (cleanStrike ? 0 : 20),
+      height: 77.0 + attempt * 2.6 + (cleanStrike ? 0 : 14),
     );
     final mouth = _goal.deflate(6);
     outcome = !mouth.contains(target) ? _Result.miss
@@ -857,10 +974,16 @@ class _DuelField extends ChangeNotifier {
     if (!active) {
       clock += dt;
     } else {
+      final before = time;
       time += dt;
-      if (time >= arrival) feedback = outcome;
+      if (before < kickAt && time >= kickAt) onKick();
+      if (before < arrival && time >= arrival) {
+        feedback = outcome;
+        onArrival(outcome!);
+      }
       if (time >= finish) {
         active = false;
+        if (outcome == _Result.goal) stage = math.min(8, stage + 1);
         onShot(outcome!);
       }
     }
@@ -1034,9 +1157,8 @@ class _DuelPainter extends CustomPainter {
     Canvas canvas, _Camp player, int frame, Offset foot, double height, {
     double lean = 0,
     bool flipped = false,
-    bool running = false,
   }) {
-    final image = field.art[running ? 'run-${player.atlas}' : player.atlas];
+    final image = field.art[player.atlas];
     if (image == null) return false;
     final cell = _atlasCell(image, frame);
     final width = height * cell.width / cell.height;
@@ -1101,13 +1223,28 @@ class _DuelPainter extends CustomPainter {
     final y = _mix(307, 276, step)
         - math.sin(step * math.pi) * stride.abs() * 7;
     _oval(c, Offset(x, y + 24), 42, 9, const Color(0x55091D1B));
-    if (field.active && t < 0.33 &&
-        _drawPlayer(c, field.camp, (t * 15).floor() % 4,
-            Offset(x, y + 24 - stride.abs() * 3), 101 - step * 10,
-            lean: -0.08, running: true)) {
+    final rear = field.art['rear'];
+    if (rear != null && (!field.active || t < 0.37)) {
+      final w = rear.width / 2;
+      final h = rear.height / 2;
+      final row = field.camp == _Camp.marseille ? 0 : 1;
+      final strideFrame = field.active ? 1 : 0;
+      final visualHeight = 103 - step * 12;
+      final visualWidth = visualHeight * w / h;
+      c.save();
+      c.translate(x, y + 24 - (field.active ? stride.abs() * 3 : 0));
+      c.rotate(field.active ? stride * 0.055 : 0);
+      if (field.active && (t * 13).floor().isOdd) c.scale(-1, 1);
+      c.drawImageRect(
+        rear,
+        Rect.fromLTWH(strideFrame * w, row * h, w, h),
+        Rect.fromLTWH(-visualWidth / 2, -visualHeight, visualWidth, visualHeight),
+        Paint()..filterQuality = FilterQuality.medium,
+      );
+      c.restore();
       return;
     }
-    final frame = !field.active ? 0 : t < 0.47 ? 1 : t < 0.63 ? 2 : 3;
+    final frame = !field.active || t < 0.47 ? 1 : t < 0.63 ? 2 : 3;
     final foot = Offset(x + (frame == 2 ? 8 : 0), y + 24 - (frame == 2 ? 8 : 0));
     if (_drawPlayer(c, field.camp, frame, foot, 103 - step * 12,
         lean: frame == 1 ? stride * 0.10 : 0.0)) {

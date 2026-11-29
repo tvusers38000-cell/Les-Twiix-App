@@ -6424,7 +6424,7 @@ class TwiixArcadePage extends StatelessWidget {
             context,
             title: 'Le Duel des Twiix',
             eyebrow: 'FOOT • RIVALITÉ',
-            subtitle: 'Marseille × Paris · Tirs au but',
+            subtitle: 'Marseille × Paris · Mort subite',
             asset: 'duel_cover.webp',
             color: const Color(0xFF49CFFF),
             page: const TwiixDuelPage(),

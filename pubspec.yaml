@@ -38,6 +38,7 @@ flutter:
     - assets/images/duel_stadium.webp
     - assets/images/duel_gauche.webp
     - assets/images/duel_droit.webp
+    - assets/images/duel_shooter_rear.webp
     - assets/images/mascotte_run_grenoble.png
     - assets/images/mascotte_run_marseille.png
     - assets/images/mascotte_run_paris.png
@@ -62,6 +63,7 @@ flutter:
     - assets/images/planning_source.jpeg
     - assets/images/badges/
     - assets/images/badges/mascotte_run/
+    - assets/audio/duel/
     - assets/audio/mascotte_run_music.ogg
     - assets/audio/mascotte_jump.wav
     - assets/audio/mascotte_ball.wav
