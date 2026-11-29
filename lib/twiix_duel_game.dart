@@ -13,6 +13,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'twiix_duel_leaderboard.dart';
+import 'twiix_duel_strikes.dart';
 
 const _blue = Color(0xFF49CFFF);
 const _red = Color(0xFFFF4A82);
@@ -107,9 +108,13 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
         if (_intro && _field.clock >= 3.25) _skipIntro();
       }
     });
-    unawaited(_loadRecords());
+    unawaited(_loadDuel());
     unawaited(_syncLeaderboard());
-    unawaited(_loadArt());
+  }
+
+  Future<void> _loadDuel() async {
+    await _loadRecords();
+    if (mounted) await _loadArt();
   }
 
   Future<void> _loadArt() async {
@@ -141,19 +146,20 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
       for (final camp in _Camp.values)
         load(camp.atlas, 'duel_${camp.atlas}.webp'),
     ]);
-    await Future.wait([
-      for (final key in ['rear', 'gauche', 'droit'])
-        _prepareKits(key),
-    ]);
+    await _prepareKit(_career.kit);
     if (mounted) setState(() => _loadingArt = false);
   }
 
-  Future<void> _prepareKits(String key) async {
+  Future<void> _prepareKit(_DuelKit kit) async {
     if (!mounted) return;
-    final source = _field.art[key];
-    if (source == null) return;
-    for (final kit in _DuelKit.values.skip(1)) {
+    for (final key in _field.art.keys.where((key) => key.contains('-')).toList()) {
+      _field.art.remove(key)?.dispose();
+    }
+    if (kit == _DuelKit.original) return;
+    for (final key in ['rear', 'gauche', 'droit']) {
       if (!mounted) return;
+      final source = _field.art[key];
+      if (source == null) continue;
       try {
         final image = await _makeKit(source, kit, rear: key == 'rear');
         if (image == null) continue;
@@ -163,9 +169,20 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
           image.dispose();
         }
       } catch (error) {
-        debugPrint('Duel: variante de maillot indisponible : $error');
+        debugPrint('Duel: tenue indisponible : $error');
       }
     }
+  }
+
+  Future<void> _equipKit(_DuelKit kit) async {
+    if (_loadingArt || kit == _career.kit) return;
+    setState(() {
+      _career.kit = kit;
+      _loadingArt = true;
+    });
+    unawaited(_saveCareer());
+    await _prepareKit(kit);
+    if (mounted) setState(() => _loadingArt = false);
   }
 
   void _skipIntro() {
@@ -250,6 +267,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
     setState(() {
       _lastResult = result;
       _career.track(camp, result, nextStreak, score);
+      if (goal) _career.strikes.score(_field.lastStrike);
       _streak = nextStreak;
       _lastPoints = nextPoints;
       _points = score;
@@ -450,37 +468,56 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
         ];
       case _HubPanel.wardrobe:
         return [
-          const Text('Équipe le maillot de ton tireur, quel que soit ton camp.',
+          const Text('Ces tenues changent le look du tireur sans modifier ses frappes.',
               style: TextStyle(color: Colors.white70)),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           for (final kit in _DuelKit.values)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              enabled: best >= kit.requiredStreak && !_loadingArt,
-              leading: Icon(Icons.checkroom_rounded, color: kit.tint),
-              title: Text(kit.label),
-              subtitle: Text(kit.requiredStreak == 0 ? 'Disponible'
-                  : 'Série de ${kit.requiredStreak} buts pour le débloquer'),
-              trailing: Icon(
-                kit == _career.kit ? Icons.check_circle_rounded
-                    : best >= kit.requiredStreak ? Icons.chevron_right : Icons.lock_outline,
-                color: kit == _career.kit ? _blue : Colors.white54,
-              ),
-              onTap: best < kit.requiredStreak || _loadingArt ? null : () {
-                setState(() => _career.kit = kit);
-                unawaited(_saveCareer());
-                Navigator.of(sheet).pop();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('${kit.label} équipé')),
-                );
-              },
-            ),
+            Builder(builder: (context) {
+              final equipped = kit == _career.kit;
+              final goal = kit.requirement;
+              final progress = _kitProgress(kit);
+              final unlocked = progress >= goal;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Card(
+                  margin: EdgeInsets.zero,
+                  color: kit.tint.withValues(alpha: 0.10),
+                  child: ListTile(
+                    leading: CircleAvatar(
+                      backgroundColor: kit.tint.withValues(alpha: 0.22),
+                      foregroundColor: kit.tint,
+                      child: Icon(kit.icon),
+                    ),
+                    title: Text(kit.label),
+                    subtitle: Text('${kit.description}\n'
+                        '${equipped ? 'Équipé' : unlocked ? 'Disponible' : '${kit.challenge} · $progress/$goal'}'),
+                    isThreeLine: true,
+                    trailing: Icon(
+                      equipped ? Icons.check_circle_rounded
+                          : unlocked ? Icons.chevron_right : Icons.lock_outline,
+                      color: equipped ? _blue : Colors.white54,
+                    ),
+                    onTap: !unlocked || _loadingArt || equipped ? null : () {
+                      Navigator.of(sheet).pop();
+                      unawaited(_equipKit(kit));
+                      ScaffoldMessenger.of(this.context).showSnackBar(
+                        SnackBar(content: Text('${kit.label} équipé')),
+                      );
+                    },
+                  ),
+                ),
+              );
+            }),
         ];
       case _HubPanel.guide:
         const tips = [
           ('Vise', 'Touche la cage pour choisir ta cible. Regarde où se place le gardien.'),
           ('Frappe dans le jaune', 'Appuie sur Frapper lorsque le curseur est dans la zone jaune. '
               'Jauge trop basse : à côté. Jauge trop haute : au-dessus.'),
+          ('Varie tes frappes', 'Choisis Normal, Panenka, Puissant ou Enroulée avant de tirer. '
+              'Chaque style a sa propre zone jaune.'),
+          ('Charge la super frappe', 'Marque 5 buts avec les frappes spéciales, même sur plusieurs '
+              'parties. La super frappe garantit un but et vide la jauge.'),
           ('Enchaîne', 'Chaque but prolonge la série. Un arrêt ou un hors-cadre la termine. '
               'La zone jaune rétrécit à mesure que tu marques.'),
         ];
@@ -513,10 +550,23 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
     }
   }
 
-  void _shoot() {
-    if (_shooting || _done || !_field.hasAim || _intro) return;
+  int _kitProgress(_DuelKit kit) => switch (kit) {
+    _DuelKit.original => 0,
+    _DuelKit.electric || _DuelKit.gold => _bestStreak,
+    _DuelKit.mistral => _records[_Camp.marseille] ?? 0,
+    _DuelKit.minuit => _records[_Camp.paris] ?? 0,
+    _DuelKit.gala => _career.strikes.goals(DuelStrike.panenka),
+    _DuelKit.gnomi => _career.strikes.goals(DuelStrike.curl),
+    _DuelKit.cyber => _career.strikes.goals(DuelStrike.power),
+    _DuelKit.captain => _career.strikes.goals(DuelStrike.superShot),
+  };
+
+  void _shoot({bool superShot = false}) {
+    if (_shooting || _done || _intro || (!superShot && !_field.hasAim)) return;
+    if (superShot && !_career.strikes.consume()) return;
     setState(() => _shooting = true);
-    _field.shoot(_stage);
+    if (superShot) unawaited(_saveCareer());
+    _field.shoot(_stage, superShot ? DuelStrike.superShot : _field.selectedStrike);
   }
 
   @override
@@ -646,7 +696,7 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: Text(
-                    '+$_lastPoints pts${_field.cleanStrike ? '  ·  TIR PARFAIT' : ''}'
+                    '+$_lastPoints pts${_field.lastStrike == DuelStrike.superShot ? '  ·  SUPER FRAPPE' : _field.cleanStrike ? '  ·  TIR PARFAIT' : ''}'
                   '${_streak > 1 ? '  ·  Série ×$_streak' : ''}',
                     style: _display(17, color: const Color(0xFFFFD27E)),
                   ),
@@ -680,32 +730,17 @@ class _TwiixDuelPageState extends State<TwiixDuelPage>
                   child: const Text('Changer de camp'),
                 ),
               ] else ...[
-                Text(
-                  _shooting ? 'Le tir est parti…'
-                      : _field.hasAim ? 'Frappe au passage dans la zone dorée !'
-                      : last == null ? 'Touche la cage pour viser.'
-                      : '${last.label}  •  Vise pour le prochain tir.',
-                  style: TextStyle(color: last?.color ?? Colors.white70),
-                ),
-                const SizedBox(height: 9),
-                if (_field.hasAim && !_shooting)
-                  AnimatedBuilder(
-                    animation: _field,
-                    builder: (context, _) => CustomPaint(
-                      painter: _TimingPainter(_field.charge, _stage),
-                      child: const SizedBox(height: 16, width: double.infinity),
-                    ),
-                  ),
-                const SizedBox(height: 8),
-                FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: camp.color,
-                    foregroundColor: _navy,
-                    minimumSize: const Size.fromHeight(50),
-                  ),
-                  onPressed: !_shooting && _field.hasAim ? _shoot : null,
-                  icon: const Icon(Icons.sports_soccer),
-                  label: Text('Frapper  ·  Tir ${_streak + 1}'),
+                _DuelStrikeControls(
+                  field: _field,
+                  camp: camp,
+                  stage: _stage,
+                  progress: _career.strikes,
+                  shooting: _shooting,
+                  last: last,
+                  shotNumber: _streak + 1,
+                  onSelect: (strike) => setState(() => _field.selectStrike(strike)),
+                  onShoot: () => _shoot(),
+                  onSuper: () => _shoot(superShot: true),
                 ),
               ],
             ],
@@ -728,13 +763,23 @@ enum _HubPanel {
 }
 
 enum _DuelKit {
-  original('Maillot original', Color(0xFF7A879C), 0),
-  electric('Nuit électrique', Color(0xFF22A6FD), 3),
-  gold('Or du ZIN', Color(0xFFFFC95D), 6);
-  const _DuelKit(this.label, this.tint, this.requiredStreak);
+  original('Maillot original', Color(0xFF7A879C), 'Le noir signature Twiix.', '', 0, Icons.checkroom_rounded),
+  electric('Nuit électrique', Color(0xFF22A6FD), 'Bleu électrique.', 'Série de 3 buts', 3, Icons.bolt_rounded),
+  gold('Or du ZIN', Color(0xFFFFC95D), 'Le maillot des buteurs.', 'Série de 6 buts', 6, Icons.emoji_events_rounded),
+  mistral('Mistral', Color(0xFF9CE6FF), 'Blanc, bleu ciel et vagues du Vieux-Port.', 'Série de 5 buts avec Marseille', 5, Icons.waves_rounded),
+  minuit('Minuit Rouge', Color(0xFFFF5075), 'Bleu nuit et géométrie rouge.', 'Série de 5 buts avec Paris', 5, Icons.nightlight_round),
+  gala('Gala des Twiix', Color(0xFFE8C5A1), 'Smoking noir et cravate satinée.', 'Buts sur panenka', 5, Icons.star_outline_rounded),
+  gnomi('Gnomi FC', Color(0xFFEABB83), 'Combinaison à oreilles et petite queue.', 'Buts enroulés', 10, Icons.pets_rounded),
+  cyber('ZIN-2093', Color(0xFF53FFE2), 'Armure graphite et circuits lumineux.', 'Buts sur tir puissant', 8, Icons.memory_rounded),
+  captain('Captain ZIN', Color(0xFFFFC64F), 'Cape rouge et emblème doré.', 'Buts sur super frappe', 3, Icons.shield_rounded);
+
+  const _DuelKit(this.label, this.tint, this.description, this.challenge, this.requirement, this.icon);
   final String label;
   final Color tint;
-  final int requiredStreak;
+  final String description;
+  final String challenge;
+  final int requirement;
+  final IconData icon;
 }
 
 class _DuelCommunityTop extends StatelessWidget {
@@ -820,6 +865,7 @@ class _DuelRun {
 class _DuelCareer {
   static const key = 'twiix_duel_career_v1';
   final runs = <_DuelRun>[];
+  final strikes = DuelStrikeProgress();
   int attempts = 0;
   int goals = 0;
   int series = 0;
@@ -848,6 +894,7 @@ class _DuelCareer {
       attempts = raw['attempts'] as int? ?? 0;
       goals = raw['goals'] as int? ?? 0;
       series = raw['series'] as int? ?? 0;
+      strikes.restore(raw['specialCharge'], raw['styleGoals']);
       kit = _DuelKit.values.firstWhere((item) => item.name == raw['kit'],
         orElse: () => _DuelKit.original);
       runs.clear();
@@ -867,6 +914,7 @@ class _DuelCareer {
 
   String encode() => jsonEncode({
     'attempts': attempts, 'goals': goals, 'series': series,
+    'specialCharge': strikes.charge, 'styleGoals': strikes.encodeGoals(),
     'kit': kit.name, 'runs': runs.map((run) => run.toJson()).toList(),
   });
 }
@@ -980,9 +1028,34 @@ Future<ui.Image?> _makeKit(ui.Image source, _DuelKit kit, {required bool rear}) 
       final weight = accent ? 0.77 : kit == _DuelKit.gold ? 0.42 : 0.48;
       final shade = (accent ? 0.86 : hi / 130) * pixels[i + 3];
       final tint = kit.tint;
-      pixels[i] = _mix(r.toDouble(), tint.r * shade, weight).round();
-      pixels[i + 1] = _mix(g.toDouble(), tint.g * shade, weight).round();
-      pixels[i + 2] = _mix(b.toDouble(), tint.b * shade, weight).round();
+      if (kit == _DuelKit.electric || kit == _DuelKit.gold) {
+        pixels[i] = _mix(r.toDouble(), tint.r * shade, weight).round();
+        pixels[i + 1] = _mix(g.toDouble(), tint.g * shade, weight).round();
+        pixels[i + 2] = _mix(b.toDouble(), tint.b * shade, weight).round();
+        continue;
+      }
+      final frame = x ~/ cellWidth;
+      final localRow = y ~/ cellHeight;
+      final jersey = rear ? localY < 0.59
+          : localY > 0.33 && localY < (localRow == 1 && frame == 0 ? 0.67 : 0.62);
+      final base = switch (kit) {
+        _DuelKit.mistral => accent ? const Color(0xFF53BCF5)
+            : jersey ? const Color(0xFFECF7FF) : const Color(0xFF24415D),
+        _DuelKit.minuit => accent ? const Color(0xFFFF4369)
+            : jersey ? const Color(0xFF294482) : const Color(0xFF141E43),
+        _DuelKit.gala => accent ? const Color(0xFF7A695B)
+            : jersey ? const Color(0xFF303039) : const Color(0xFF1B1C27),
+        _DuelKit.gnomi => jersey ? const Color(0xFF936043) : const Color(0xFF503C3A),
+        _DuelKit.cyber => accent ? const Color(0xFF53FFE2)
+            : jersey ? const Color(0xFF31485D) : const Color(0xFF21263B),
+        _DuelKit.captain => accent ? const Color(0xFFFFC64F)
+            : jersey ? const Color(0xFF4167C4) : const Color(0xFF233B83),
+        _ => tint,
+      };
+      final fabricLight = accent ? 0.88 : _unit(0.35 + (hi - 23) / 103);
+      pixels[i] = (base.r * 255 * fabricLight).round();
+      pixels[i + 1] = (base.g * 255 * fabricLight).round();
+      pixels[i + 2] = (base.b * 255 * fabricLight).round();
     }
   }
   final complete = Completer<ui.Image>();
@@ -1252,12 +1325,142 @@ class _RivalIntro extends StatelessWidget {
   }
 }
 
-double _timingWidth(int attempt) => math.max(0.047, 0.116 - attempt * 0.010);
+extension on DuelStrike {
+  IconData get icon => switch (this) {
+    DuelStrike.normal => Icons.sports_soccer_rounded,
+    DuelStrike.panenka => Icons.north_rounded,
+    DuelStrike.power => Icons.bolt_rounded,
+    DuelStrike.curl => Icons.rotate_right_rounded,
+    DuelStrike.superShot => Icons.auto_awesome_rounded,
+  };
+
+  Color get trail => switch (this) {
+    DuelStrike.normal => const Color(0xFFFFDEA4),
+    DuelStrike.panenka => const Color(0xFF95ECFF),
+    DuelStrike.power => const Color(0xFFFF8A48),
+    DuelStrike.curl => const Color(0xFF80FFA2),
+    DuelStrike.superShot => const Color(0xFFFFCF62),
+  };
+}
+
+class _DuelStrikeControls extends StatelessWidget {
+  const _DuelStrikeControls({
+    required this.field, required this.camp, required this.stage,
+    required this.progress, required this.shooting, required this.last,
+    required this.shotNumber, required this.onSelect,
+    required this.onShoot, required this.onSuper,
+  });
+  final _DuelField field;
+  final _Camp camp;
+  final int stage;
+  final DuelStrikeProgress progress;
+  final bool shooting;
+  final _Result? last;
+  final int shotNumber;
+  final ValueChanged<DuelStrike> onSelect;
+  final VoidCallback onShoot;
+  final VoidCallback onSuper;
+
+  @override
+  Widget build(BuildContext context) {
+    final strike = field.selectedStrike;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(shooting ? '${field.lastStrike.label}…'
+            : field.hasAim ? strike.hint
+            : last == null ? 'Touche la cage pour viser.' : '${last!.label} · Vise pour le prochain tir.',
+            style: const TextStyle(color: Colors.white70)),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            for (final style in DuelStrike.values.where((s) => s != DuelStrike.superShot))
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  child: Semantics(
+                    selected: strike == style,
+                    child: OutlinedButton(
+                      onPressed: shooting ? null : () => onSelect(style),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 7),
+                        minimumSize: const Size(0, 47),
+                        side: BorderSide(color: strike == style ? style.trail : Colors.white24),
+                        backgroundColor: strike == style ? style.trail.withValues(alpha: 0.14) : null,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                        Icon(style.icon, size: 16, color: style.trail),
+                        const SizedBox(height: 3),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 1),
+                          child: Text(style.label, textAlign: TextAlign.center,
+                              style: const TextStyle(fontSize: 11, height: 1.1)),
+                        ),
+                      ]),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (field.hasAim && !shooting)
+          AnimatedBuilder(
+            animation: field,
+            builder: (context, _) => CustomPaint(
+              painter: _TimingPainter(field.charge, stage, strike),
+              child: const SizedBox(height: 16, width: double.infinity),
+            ),
+          ),
+        const SizedBox(height: 5),
+        FilledButton.icon(
+          style: FilledButton.styleFrom(
+            backgroundColor: camp.color,
+            foregroundColor: _navy,
+            minimumSize: const Size.fromHeight(46),
+          ),
+          onPressed: !shooting && field.hasAim ? onShoot : null,
+          icon: Icon(strike.icon),
+          label: Text('Frapper · Tir $shotNumber'),
+        ),
+        const SizedBox(height: 5),
+        Row(
+          children: [
+            Expanded(
+              child: Row(children: [
+                for (var i = 0; i < DuelStrikeProgress.requiredCharge; i++)
+                  Expanded(
+                    child: Container(
+                      height: 6,
+                      margin: const EdgeInsets.only(right: 3),
+                      decoration: BoxDecoration(
+                        color: i < progress.charge ? DuelStrike.superShot.trail : Colors.white24,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                  ),
+              ]),
+            ),
+            const SizedBox(width: 5),
+            TextButton.icon(
+              style: TextButton.styleFrom(foregroundColor: DuelStrike.superShot.trail),
+              onPressed: progress.ready && !shooting ? onSuper : null,
+              icon: Icon(DuelStrike.superShot.icon, size: 18),
+              label: Text(progress.ready ? 'Super frappe !' : 'Super frappe · ${progress.charge}/5'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
 
 class _TimingPainter extends CustomPainter {
-  const _TimingPainter(this.value, this.attempt);
+  const _TimingPainter(this.value, this.attempt, this.strike);
   final double value;
   final int attempt;
+  final DuelStrike strike;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1268,9 +1471,9 @@ class _TimingPainter extends CustomPainter {
     canvas.drawRRect(bar, Paint()..color = const Color(0xFF29354A));
     canvas.save();
     canvas.clipRRect(bar);
-    final half = _timingWidth(attempt);
+    final half = strike.timingHalfWidth(attempt);
     final travel = size.width - 6;
-    canvas.drawRect(Rect.fromLTWH(3 + travel * (0.74 - half), 0,
+    canvas.drawRect(Rect.fromLTWH(3 + travel * (strike.center - half), 0,
       travel * half * 2, size.height), Paint()..color = const Color(0xFFFFC964));
     canvas.restore();
     final x = 3 + value * travel;
@@ -1282,7 +1485,7 @@ class _TimingPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _TimingPainter oldDelegate) =>
-      value != oldDelegate.value || attempt != oldDelegate.attempt;
+      value != oldDelegate.value || attempt != oldDelegate.attempt || strike != oldDelegate.strike;
 }
 
 class _DuelTag extends StatelessWidget {
@@ -1443,9 +1646,11 @@ class _DuelField extends ChangeNotifier {
   final VoidCallback onKick;
   final ValueChanged<_Result> onArrival;
 
-  static const kickAt = 0.53;
-  static const arrival = 1.06;
-  static const finish = 1.88;
+  DuelStrike selectedStrike = DuelStrike.normal;
+  DuelStrike lastStrike = DuelStrike.normal;
+  double get kickAt => lastStrike.kickAt;
+  double get arrival => lastStrike.arrival;
+  double get finish => arrival + (lastStrike == DuelStrike.superShot ? 1.09 : 0.80);
   _Camp camp = _Camp.marseille;
   double clock = 0;
   double time = 0;
@@ -1464,7 +1669,16 @@ class _DuelField extends ChangeNotifier {
   _DuelKit kit = _DuelKit.original;
 
   int stage = 0;
-  double get charge => 1 - ((clock * (1.48 + stage * 0.08)) % 2 - 1).abs();
+  double timingClock = 0;
+  double curlDirection = 1;
+  double get charge => selectedStrike.chargeAt(timingClock, stage);
+
+  void selectStrike(DuelStrike strike) {
+    if (active || strike == selectedStrike || strike == DuelStrike.superShot) return;
+    selectedStrike = strike;
+    timingClock = 0;
+    notifyListeners();
+  }
   void refresh() => notifyListeners();
 
   @override
@@ -1478,10 +1692,15 @@ class _DuelField extends ChangeNotifier {
   bool get hasAim => aim != null;
   double get roamingX => 180 + 65 * math.sin(clock * 2.55) + 11 * math.sin(clock * 5.6);
   double get flight => _unit((time - kickAt) / (arrival - kickAt));
-  double get dive => _smooth(_unit((time - 0.68) / 0.38));
+  double get dive {
+    final start = kickAt + (lastStrike == DuelStrike.panenka ? 0.04 : 0.09);
+    return _smooth(_unit((time - start) / math.max(0.23, (arrival - start) * 0.91)));
+  }
 
   void reset(_Camp selection) {
     camp = selection;
+    selectedStrike = lastStrike = DuelStrike.normal;
+    timingClock = 0;
     stage = 0;
     clock = 0;
     time = 0;
@@ -1499,46 +1718,70 @@ class _DuelField extends ChangeNotifier {
     notifyListeners();
   }
 
-  void shoot(int attempt) {
-    if (active || aim == null) return;
+  void shoot(int attempt, DuelStrike strike) {
+    final special = strike == DuelStrike.superShot;
+    if (active || (!special && aim == null)) return;
+    final mouth = _goal.deflate(6);
+    lastStrike = strike;
     final strength = charge;
-    final error = strength - 0.74;
-    cleanStrike = error.abs() <= _timingWidth(attempt);
-    timingMiss = !cleanStrike;
-    final point = aim!;
-    final missSide = point.dx < _goal.center.dx ? -1 : 1;
-    if (timingMiss && error > 0) {
+    final error = strength - strike.center;
+    cleanStrike = !special && strike.hitsWindow(strength, attempt);
+    timingMiss = !special && !cleanStrike;
+    fromX = roamingX;
+    final point = aim ?? Offset(fromX < _goal.center.dx ? mouth.right - 13 : mouth.left + 13,
+        mouth.top + 15);
+    final missSide = point.dx < _goal.center.dx ? -1.0 : 1.0;
+    curlDirection = -missSide;
+    if (special) {
+      target = Offset(
+        point.dx.clamp(mouth.left + 10, mouth.right - 10).toDouble(),
+        point.dy.clamp(mouth.top + 9, mouth.bottom - 10).toDouble(),
+      );
+    } else if (timingMiss && error > 0) {
       target = Offset(point.dx.clamp(_goal.left, _goal.right).toDouble(),
           _goal.top - 18 - error * 45);
     } else if (timingMiss) {
-      target = Offset(
-        missSide < 0 ? _goal.left - 18 : _goal.right + 18,
-        point.dy.clamp(_goal.top + 14, _goal.bottom - 10).toDouble(),
-      );
+      target = Offset(missSide < 0 ? _goal.left - 20 : _goal.right + 20,
+          point.dy.clamp(_goal.top + 14, _goal.bottom - 10).toDouble());
     } else {
       target = point;
     }
-    fromX = roamingX;
-    final dx = target.dx - fromX;
+
+    // Early reactions to chips and bending shots give each style a different
+    // way around the goalkeeper. A mistimed shot still goes out every time.
+    final keeperGuess = switch (strike) {
+      DuelStrike.panenka => target.dx < _goal.center.dx ? target.dx - 22 : target.dx + 22,
+      DuelStrike.curl => target.dx + curlDirection * 32,
+      DuelStrike.superShot => target.dx < _goal.center.dx ? _goal.right : _goal.left,
+      _ => target.dx,
+    };
+    final dx = keeperGuess - fromX;
     diveSide = dx >= 0 ? 1 : -1;
-    final reach = 53 + attempt * 3.9 + (cleanStrike ? 0 : 31);
+    final reach = 53 + attempt * 3.9 + (strike == DuelStrike.power ? -18 : 0);
     diveX = (fromX + dx.clamp(-reach, reach) * 0.81)
         .clamp(_goal.left + 19, _goal.right - 19).toDouble();
     final band = Rect.fromCenter(
-      center: Offset(diveX + diveSide * 18, 127 - attempt * 1.3),
-      width: 57.0 + attempt * 2.3 + (cleanStrike ? 0 : 20),
-      height: 77.0 + attempt * 2.6 + (cleanStrike ? 0 : 14),
+      center: Offset(diveX + diveSide * 18, strike == DuelStrike.panenka ? 149 : 127 - attempt * 1.3),
+      width: 57.0 + attempt * 2.3 + (strike == DuelStrike.power ? -12 : 0),
+      height: strike == DuelStrike.panenka ? 42.0 + attempt * 2.1 : 77.0 + attempt * 2.6,
     );
-    final mouth = _goal.deflate(6);
-    outcome = timingMiss || !mouth.contains(target) ? _Result.miss
-        : band.contains(target) ? _Result.save
-        : _Result.goal;
+    outcome = switch (strike.resolve(
+      charge: strength,
+      stage: attempt,
+      onTarget: mouth.contains(target),
+      covered: band.contains(target),
+    )) {
+      DuelStrikeResult.goal => _Result.goal,
+      DuelStrikeResult.save => _Result.save,
+      DuelStrikeResult.miss => _Result.miss,
+    };
     final edge = math.min(
       math.min(target.dx - mouth.left, mouth.right - target.dx),
       math.min(target.dy - mouth.top, mouth.bottom - target.dy),
     );
     final corner = (target.dx - 180).abs() >= 78 && target.dy < 102;
-    shotPoints = 100 + (cleanStrike ? 50 : 0)
+    shotPoints = special ? 250 : 100 + (cleanStrike ? 50 : 0)
+        + (strike.isOptional ? 25 : 0)
         + (corner ? 40 : 0) + (_unit(1 - edge / 36) * 30).round();
     feedback = null;
     aim = null;
@@ -1550,6 +1793,7 @@ class _DuelField extends ChangeNotifier {
   void step(double dt) {
     if (!active) {
       clock += dt;
+      timingClock += dt;
     } else {
       final before = time;
       time += dt;
@@ -1706,8 +1950,8 @@ class _DuelPainter extends CustomPainter {
 
   void _drawNet(Canvas c) {
     final pulse = field.active && field.feedback == _Result.goal
-        ? math.sin((field.time - _DuelField.arrival) * 24) *
-            (1 - _unit((field.time - _DuelField.arrival) / 0.5)) * 6
+        ? math.sin((field.time - field.arrival) * 24) *
+            (1 - _unit((field.time - field.arrival) / 0.5)) * 6
         : 0.0;
     final depth = _goal.deflate(11).translate(0, 7);
     for (final pair in [(_goal.topLeft, depth.topLeft), (_goal.topRight, depth.topRight),
@@ -1745,23 +1989,166 @@ class _DuelPainter extends CustomPainter {
     canvas.translate(foot.dx, foot.dy);
     canvas.rotate(lean);
     if (flipped) canvas.scale(-1, 1);
-    canvas.drawImageRect(image, cell,
-      Rect.fromLTWH(-width / 2, -height, width, height),
-      Paint()..filterQuality = FilterQuality.medium);
+    final body = Rect.fromLTWH(-width / 2, -height, width, height);
+    final dressed = player == field.camp && frame < 4;
+    final head = switch (frame) {
+      1 => const Offset(0.57, 0.28),
+      2 => const Offset(0.45, 0.28),
+      3 => const Offset(0.43, 0.27),
+      _ => const Offset(0.5, 0.28),
+    };
+    if (dressed) _kitSilhouette(canvas, body, head, rear: false);
+    canvas.drawImageRect(image, cell, body, Paint()..filterQuality = FilterQuality.medium);
+    if (dressed) _kitDetails(canvas, body, head, rear: false);
     canvas.restore();
     return true;
   }
 
+  void _emblem(Canvas c, Offset center, Color color, {double scale = 1}) {
+    c.save();
+    c.translate(center.dx, center.dy);
+    c.scale(scale);
+    final shield = Path()
+      ..moveTo(0, -9)..lineTo(8, -5)..lineTo(7, 4)
+      ..lineTo(0, 10)..lineTo(-7, 4)..lineTo(-8, -5)..close();
+    c.drawPath(shield, Paint()..color = color);
+    final flash = Path()
+      ..moveTo(2, -6)..lineTo(-4, 1)..lineTo(0, 1)
+      ..lineTo(-2, 6)..lineTo(4, -1)..lineTo(0, -1)..close();
+    c.drawPath(flash, Paint()..color = _navy.withValues(alpha: color.a));
+    c.restore();
+  }
+
+  void _kitSilhouette(Canvas c, Rect sprite, Offset head, {required bool rear}) {
+    final kit = field.kit;
+    if (kit != _DuelKit.captain && kit != _DuelKit.gala && kit != _DuelKit.gnomi) return;
+    final motion = math.sin(field.time * 22) * (field.active ? 1.0 : 0.20);
+    final stretch = field.active ? _unit(field.time / field.kickAt) : 0.0;
+    final shoulder = Offset(
+      sprite.left + sprite.width * (head.dx - (rear ? 0.02 : 0.05)),
+      sprite.top + sprite.height * (rear ? 0.34 : 0.43),
+    );
+    if (kit == _DuelKit.gnomi) {
+      final base = shoulder.translate(-5, sprite.height * 0.25);
+      final end = base.translate(-19 - stretch * 3, -9 - motion * 5);
+      final tail = Path()..moveTo(base.dx, base.dy)
+        ..quadraticBezierTo(end.dx - 4, base.dy + 1, end.dx, end.dy);
+      c.drawPath(tail, Paint()..color = const Color(0xFF9B623D)
+        ..style = PaintingStyle.stroke..strokeWidth = 7.0..strokeCap = StrokeCap.round);
+      c.drawCircle(end, 3.7, Paint()..color = const Color(0xFFF8DBAE));
+      return;
+    }
+    final cape = kit == _DuelKit.captain;
+    final drop = sprite.height * (cape ? 0.48 : 0.30);
+    final flare = stretch * (cape ? 27 : 13);
+    final cut = Path()
+      ..moveTo(shoulder.dx - 10, shoulder.dy)
+      ..quadraticBezierTo(shoulder.dx - 19 - flare, shoulder.dy + drop * 0.44,
+          shoulder.dx - 23 - flare, shoulder.dy + drop - motion * 6)
+      ..quadraticBezierTo(shoulder.dx - 9 - flare, shoulder.dy + drop + 4 + motion * 6,
+          shoulder.dx + (cape ? 14 : 5) - flare, shoulder.dy + drop - 3)
+      ..lineTo(shoulder.dx + 10, shoulder.dy - 2)..close();
+    final bounds = cut.getBounds();
+    c.drawPath(cut, Paint()..shader = LinearGradient(
+      colors: cape ? const [Color(0xFFFF5D68), Color(0xFF831534)]
+          : const [Color(0xFF535268), Color(0xFF121424)],
+    ).createShader(bounds));
+    if (cape) {
+      c.drawPath(cut, Paint()..style = PaintingStyle.stroke
+        ..strokeWidth = 1.3..color = const Color(0xFFD75458));
+    }
+  }
+
+  void _kitDetails(Canvas c, Rect sprite, Offset head, {required bool rear}) {
+    final kit = field.kit;
+    if (kit.index < _DuelKit.mistral.index) return;
+    final h = Offset(sprite.left + sprite.width * head.dx, sprite.top + sprite.height * head.dy);
+    final chest = h.translate(rear ? -1 : -6, sprite.height * (rear ? 0.27 : 0.20));
+    switch (kit) {
+      case _DuelKit.mistral:
+        for (var i = 0; i < 2; i++) {
+          final off = chest.translate(0, i * 2.7);
+          final wave = Path()..moveTo(off.dx - 9, off.dy)
+            ..quadraticBezierTo(off.dx - 5, off.dy - 4, off.dx, off.dy)
+            ..quadraticBezierTo(off.dx + 5, off.dy + 3, off.dx + 9, off.dy - 1);
+          c.drawPath(wave, Paint()..color = const Color(0xFF429BE1)
+            ..style = PaintingStyle.stroke..strokeWidth = 1.3..strokeCap = StrokeCap.round);
+        }
+        break;
+      case _DuelKit.minuit:
+        c.drawPath(Path()..moveTo(chest.dx - 9, chest.dy - 4)
+          ..lineTo(chest.dx + 6, chest.dy - 7)..lineTo(chest.dx + 10, chest.dy - 4)
+          ..lineTo(chest.dx - 5, chest.dy - 1)..close(), Paint()..color = kit.tint);
+        _line(c, chest.translate(-5, 2), chest.translate(9, -1), const Color(0xFFFFA7B5), 0.9);
+        break;
+      case _DuelKit.gala:
+        if (!rear) {
+          final lapel = Path()..moveTo(chest.dx + 3, chest.dy - 9)
+            ..lineTo(chest.dx + 12, chest.dy - 9)
+            ..lineTo(chest.dx + 8, chest.dy + 3)..close();
+          c.drawPath(lapel, Paint()..color = const Color(0xFFF7F0E5));
+          _line(c, chest.translate(8, -9),
+            chest.translate(8 + math.sin(field.time * 18) * (field.active ? 4 : 0), 1),
+            const Color(0xFF281F40), 1.8);
+        } else {
+          _line(c, chest.translate(0, -4), chest.translate(0, 9), const Color(0xFF625F71), 1.0);
+          _line(c, chest.translate(-8, -6), chest.translate(8, -6), const Color(0xFFC5A98F), 1.1);
+        }
+        break;
+      case _DuelKit.gnomi:
+        final wobble = field.active ? math.sin(field.time * 26) * 4 : 0.0;
+        for (final side in [-1, 1]) {
+          c.save();
+          c.translate(h.dx + side * 8, h.dy - 8);
+          c.rotate(side * 0.36 + wobble * 0.065);
+          final ear = Path()..moveTo(-5, 2)..quadraticBezierTo(-8, -16, -2, -17)
+            ..quadraticBezierTo(5, -15, 5, 3)..close();
+          c.drawPath(ear, Paint()..color = const Color(0xFF443034));
+          c.drawOval(const Rect.fromLTWH(-4, -14, 6, 12), Paint()..color = const Color(0xFFF1AF9B));
+          c.restore();
+        }
+        c.drawArc(Rect.fromCenter(center: h, width: 28, height: 24), math.pi, math.pi, false,
+          Paint()..color = const Color(0xFFC18C60)..style = PaintingStyle.stroke..strokeWidth = 2.5);
+        _oval(c, chest, 8, 6, const Color(0xFFFFE0AD));
+        for (var i = -1; i <= 1; i++) {
+          _oval(c, chest.translate(i * 3.2, -5.0 + i.abs()), 2.8, 3.1, const Color(0xFFFFE0AD));
+        }
+        break;
+      case _DuelKit.cyber:
+        final perfect = field.active && (field.cleanStrike || field.lastStrike == DuelStrike.superShot);
+        final glow = kit.tint.withValues(alpha: perfect ? 1 : 0.73);
+        final visor = Rect.fromCenter(center: h.translate(rear ? 0 : 5, rear ? -3 : 2), width: 25, height: 6);
+        c.drawRRect(RRect.fromRectAndRadius(visor, const Radius.circular(3)),
+          Paint()..color = const Color(0xFF15253D));
+        _line(c, visor.centerLeft.translate(2, 0), visor.centerRight.translate(-2, 0), glow, perfect ? 3 : 1.4);
+        for (final side in [-1, 1]) {
+          _line(c, chest.translate(side * 10.0, -6), chest.translate(side * 5.0, -2), glow, 1.5);
+          _line(c, chest.translate(side * 5.0, -2), chest.translate(side * 5.0, 6), glow, 1.5);
+        }
+        c.drawCircle(chest, perfect ? 3.2 : 2.1, Paint()..color = glow);
+        break;
+      case _DuelKit.captain:
+        if (!rear) {
+          _line(c, h.translate(-2, 3), h.translate(12, 4), const Color(0xFF253D7E), 4);
+          _line(c, h.translate(5, 3), h.translate(10, 3), const Color(0xFFFFD766), 1.0);
+        }
+        _emblem(c, chest, kit.tint, scale: 0.77);
+        break;
+      default:
+        break;
+    }
+  }
+
   void _keeper(Canvas c) {
     final recovery = field.active
-        ? _smooth(_unit((field.time - 1.35) / 0.49))
+        ? _smooth(_unit((field.time - field.arrival - 0.21) / 0.48))
         : 0.0;
     final d = field.active ? field.dive * (1 - recovery) : 0.0;
     final side = field.diveSide;
     final run = math.sin(field.clock * 15);
     final x = field.active ? _mix(field.fromX, field.diveX, d) : field.roamingX;
     final landing = field.active
-        ? _unit((field.time - _DuelField.arrival) / 0.28) * (1 - recovery)
+        ? _unit((field.time - field.arrival) / 0.28) * (1 - recovery)
         : 0.0;
     final y = 151 - math.sin(d * math.pi * 0.80) * 14 + landing * 11;
     _oval(c, Offset(x, 175), 37 + d * 18, 6, const Color(0x550C1F2E));
@@ -1793,40 +2180,57 @@ class _DuelPainter extends CustomPainter {
 
   void _shooter(Canvas c) {
     final t = field.active ? field.time : 0.0;
-    final step = _unit(t / _DuelField.kickAt);
-    final force = _unit(1 - (t - _DuelField.kickAt).abs() / 0.21);
-    final recovery = _smooth(_unit((t - 0.76) / 0.47));
-    final stride = math.sin(step * 3 * math.pi);
+    final style = field.lastStrike;
+    final step = _unit(t / field.kickAt);
+    final follow = _unit((t - field.kickAt) / 0.22);
+    final force = _unit(1 - (t - field.kickAt).abs() / 0.21);
+    final recovery = _smooth(_unit((t - field.kickAt - 0.14) / 0.47));
+    final stride = math.sin(step * (style == DuelStrike.panenka ? 2 : 3) * math.pi);
     final pump = 1 - force;
-    final x = _mix(118, 163, _ease(step)) + recovery * 8;
+    final x = switch (style) {
+      DuelStrike.curl => _mix(118, 165, _ease(step)) - math.sin(step * math.pi) * 23,
+      DuelStrike.power => _mix(118, 165, step * step) + follow * (1 - recovery) * 11,
+      DuelStrike.superShot => _mix(118, 163, _smooth(_unit((step - 0.23) / 0.77))),
+      _ => _mix(118, 163, _ease(step)),
+    } + recovery * 8;
     final y = _mix(307, 276, step)
-        - math.sin(step * math.pi) * stride.abs() * 7;
+        - math.sin(step * math.pi) * stride.abs() * 7
+        - (style == DuelStrike.superShot ? math.sin(follow * math.pi) * 16 : 0);
+    final lean = switch (style) {
+      DuelStrike.panenka => -force * 0.13,
+      DuelStrike.power => force * 0.23,
+      DuelStrike.curl => -force * field.curlDirection * 0.23,
+      DuelStrike.superShot => force * 0.25,
+      _ => 0.0,
+    };
     _oval(c, Offset(x, y + 24), 42, 9, const Color(0x55091D1B));
     final rear = field.art['rear-${field.kit.name}'] ?? field.art['rear'];
-    if (rear != null && (!field.active || t < 0.37)) {
+    if (rear != null && (!field.active || step < 0.70)) {
       final w = rear.width / 2;
       final h = rear.height / 2;
       final row = field.camp == _Camp.marseille ? 0 : 1;
-      final strideFrame = field.active ? 1 : 0;
+      final strideFrame = field.active && step >= 0.20 ? 1 : 0;
       final visualHeight = 103 - step * 12;
       final visualWidth = visualHeight * w / h;
       c.save();
       c.translate(x, y + 24 - (field.active ? stride.abs() * 3 : 0));
-      c.rotate(field.active ? stride * 0.055 : 0);
-      if (field.active && (t * 13).floor().isOdd) c.scale(-1, 1);
+      c.rotate(field.active ? stride * 0.055 + lean * 0.65 : 0);
+      final body = Rect.fromLTWH(-visualWidth / 2, -visualHeight, visualWidth, visualHeight);
+      final head = Offset(strideFrame == 0 ? 0.50 : 0.57, 0.17);
+      _kitSilhouette(c, body, head, rear: true);
       c.drawImageRect(
-        rear,
-        Rect.fromLTWH(strideFrame * w, row * h, w, h),
-        Rect.fromLTWH(-visualWidth / 2, -visualHeight, visualWidth, visualHeight),
-        Paint()..filterQuality = FilterQuality.medium,
+        rear, Rect.fromLTWH(strideFrame * w, row * h, w, h),
+        body, Paint()..filterQuality = FilterQuality.medium,
       );
+      _kitDetails(c, body, head, rear: true);
       c.restore();
       return;
     }
-    final frame = !field.active || t < 0.47 ? 1 : t < 0.63 ? 2 : 3;
+    final frame = !field.active || t < field.kickAt - 0.065 ? 1
+        : t < field.kickAt + 0.12 ? 2 : 3;
     final foot = Offset(x + (frame == 2 ? 8 : 0), y + 24 - (frame == 2 ? 8 : 0));
     if (_drawPlayer(c, field.camp, frame, foot, 103 - step * 12,
-        lean: frame == 1 ? stride * 0.10 : 0.0)) {
+        lean: frame == 1 ? stride * 0.10 + lean : lean)) {
       return;
     }
     _athlete(
@@ -1847,17 +2251,18 @@ class _DuelPainter extends CustomPainter {
   }
 
   Offset _ballAt(double t) {
-    final p = _ease(t);
-    return Offset.lerp(_ballSpot, field.target, p)!
-        .translate(0, -math.sin(t * math.pi) * 31);
+    final flight = field.lastStrike.trajectory(t, curlDirection: field.curlDirection);
+    return Offset.lerp(_ballSpot, field.target, flight.travel)!
+        .translate(flight.bend, -flight.lift);
   }
 
   void _ball(Canvas c) {
     final f = field.active ? field.flight : 0.0;
+    final style = field.lastStrike;
     var at = _ballAt(f);
     var radius = _mix(7, 4.1, f);
     if (field.active && f >= 1) {
-      final after = _unit((field.time - _DuelField.arrival) / 0.48);
+      final after = _unit((field.time - field.arrival) / 0.48);
       if (field.outcome == _Result.save) {
         at += Offset(field.diveSide * after * 35, after * 36 - math.sin(after * math.pi) * 13);
       } else if (field.outcome == _Result.miss) {
@@ -1877,14 +2282,33 @@ class _DuelPainter extends CustomPainter {
       }
     }
     if (f > 0 && f < 1) {
-      for (var i = 3; i >= 1; i--) {
-        _oval(c, _ballAt(_unit(f - i * 0.036)), radius * (1.9 - i * 0.32),
-            radius * (1.9 - i * 0.32), (field.cleanStrike ? const Color(0xFFFFDEA4) : _white).withValues(alpha: 0.42 / i));
+      final burst = style == DuelStrike.power || style == DuelStrike.superShot;
+      final length = burst ? 9 : style.isOptional ? 6 : 3;
+      for (var i = length; i >= 1; i--) {
+        final from = _ballAt(_unit(f - i * 0.035));
+        final to = _ballAt(_unit(f - (i - 1) * 0.035));
+        final glow = style.trail.withValues(alpha: (1 - i / (length + 1)) * 0.58);
+        if (burst || style == DuelStrike.curl) {
+          _line(c, from, to, glow, (radius * (1.7 - i / (length + 1))));
+        } else {
+          _oval(c, from, radius * 1.2, radius * 1.2, glow);
+        }
+        if (style == DuelStrike.superShot) {
+          final wave = math.sin(field.time * 24 - i * 0.9) * 12;
+          _line(c, from.translate(wave, 0), to.translate(-wave, 0),
+              field.camp.color.withValues(alpha: 0.56), 1.8);
+        }
+      }
+      if (burst) {
+        c.drawCircle(at, radius * 2.4, Paint()
+          ..shader = RadialGradient(colors: [style.trail, style.trail.withValues(alpha: 0)])
+              .createShader(Rect.fromCircle(center: at, radius: radius * 2.4)));
       }
     }
     c.save();
     c.translate(at.dx, at.dy);
-    c.rotate(f * 22 + (field.active && f >= 1 ? field.time * 8 : 0));
+    final spin = style == DuelStrike.panenka ? 7.0 : style == DuelStrike.curl ? 37.0 : 22.0;
+    c.rotate(f * spin + (field.active && f >= 1 ? field.time * 8 : 0));
     c.drawCircle(Offset.zero, radius, _paint..color = _white);
     for (var i = 0; i < 5; i++) {
       final angle = i * math.pi * 2 / 5;
@@ -1893,6 +2317,80 @@ class _DuelPainter extends CustomPainter {
     }
     _oval(c, Offset.zero, radius * 0.52, radius * 0.52, _boots);
     c.restore();
+  }
+
+  void _strikeFx(Canvas c) {
+    if (!field.active) return;
+    final style = field.lastStrike;
+    if (!style.isOptional && style != DuelStrike.superShot
+        && field.kit != _DuelKit.captain) return;
+    final time = field.time;
+    final offset = time - field.kickAt;
+    final color = field.kit == _DuelKit.captain && style == DuelStrike.normal
+        ? _DuelKit.captain.tint : style.trail;
+    final special = style == DuelStrike.superShot;
+    if (special) {
+      final charge = _unit(time / field.kickAt);
+      final fade = 1 - _unit((time - field.arrival) / 0.78);
+      c.drawRect(Offset.zero & _pitchSize, Paint()
+        ..shader = RadialGradient(
+          center: const Alignment(0, 0.55),
+          radius: 0.83,
+          colors: [const Color(0x00071029), const Color(0xD1071029)],
+        ).createShader(Offset.zero & _pitchSize)
+        ..color = Colors.white.withValues(alpha: fade));
+      if (offset < 0) {
+        final radius = 29 + 16 * charge;
+        final ring = Rect.fromCenter(center: _ballSpot, width: radius * 2, height: radius * 0.74);
+        for (var i = 0; i < 8; i++) {
+          final phi = i * math.pi / 4 + time * 5;
+          final near = _ballSpot + Offset(math.cos(phi) * radius, math.sin(phi) * radius * 0.37);
+          final far = _ballSpot + Offset(math.cos(phi) * (radius + 29), math.sin(phi) * 40);
+          final end = Offset.lerp(far, near, charge)!;
+          _line(c, end, near, color.withValues(alpha: 0.68 * charge), 1.8);
+          c.drawCircle(near, 2.4, Paint()..color = i.isEven ? color : field.camp.color);
+        }
+        c.drawOval(ring, Paint()..color = color.withValues(alpha: charge)
+          ..style = PaintingStyle.stroke..strokeWidth = 1.7);
+        final label = TextPainter(
+          text: TextSpan(text: 'SUPER FRAPPE', style: _display(27, color: color)),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        label.paint(c, Offset(180 - label.width / 2, 29 - charge * 4));
+        label.dispose();
+      }
+    }
+    if (offset >= 0 && offset < 0.31) {
+      final p = _unit(offset / 0.31);
+      final radius = (special ? 70 : style == DuelStrike.power ? 45 : 28) * _ease(p) + 7;
+      c.drawOval(Rect.fromCenter(center: _ballSpot, width: radius * 2, height: radius * 0.67),
+        Paint()..color = color.withValues(alpha: (1 - p) * 0.88)
+          ..strokeWidth = (special ? 4.0 : 2.0) * (1 - p)
+          ..style = PaintingStyle.stroke);
+    }
+    if (field.feedback == _Result.goal && (special || field.kit == _DuelKit.captain)) {
+      final p = _unit((time - field.arrival) / 0.78);
+      if (p >= 1) return;
+      final hit = field.target;
+      final ring = Paint()..color = color.withValues(alpha: (1 - p) * 0.74)
+        ..style = PaintingStyle.stroke..strokeWidth = (1 - p) * 4;
+      c.drawCircle(hit, 12 + 62 * _ease(p), ring);
+      for (var i = 0; i < 20; i++) {
+        final a = i * 2.399963;
+        final v = 36 + (i % 5) * 9;
+        final direction = Offset(math.cos(a), math.sin(a));
+        final end = hit + direction * (8 + v * _ease(p)) + Offset(0, p * p * 42);
+        _line(c, end, end - direction * (3 + 8 * (1 - p)),
+            (i.isEven ? color : field.camp.color).withValues(alpha: (1 - p) * 0.91), i.isEven ? 2.8 : 1.8);
+      }
+      if (field.kit == _DuelKit.captain) {
+        c.save();
+        c.translate(hit.dx, hit.dy + 12);
+        c.scale(1.3 * _ease(_unit(p * 4)));
+        _emblem(c, Offset.zero, color.withValues(alpha: (1 - p) * 0.90));
+        c.restore();
+      }
+    }
   }
 
   @override
@@ -1907,6 +2405,7 @@ class _DuelPainter extends CustomPainter {
     _line(canvas, _goal.topLeft, _goal.topRight, _white, 5);
     _line(canvas, _goal.topLeft, _goal.bottomLeft, _white, 5);
     _line(canvas, _goal.topRight, _goal.bottomRight, _white, 5);
+    _strikeFx(canvas);
     _shooter(canvas);
     _ball(canvas);
     final aim = field.aim;
@@ -1920,7 +2419,11 @@ class _DuelPainter extends CustomPainter {
     final feedback = field.feedback;
     if (feedback != null) {
       final label = TextPainter(
-        text: TextSpan(text: feedback.label, style: _display(24, color: feedback.color)),
+        text: TextSpan(
+          text: field.lastStrike == DuelStrike.superShot ? 'SUPER ZIN !' : feedback.label,
+          style: _display(24, color: field.lastStrike == DuelStrike.superShot
+              ? DuelStrike.superShot.trail : feedback.color),
+        ),
         textDirection: TextDirection.ltr,
       )..layout();
       final badge = Rect.fromCenter(
