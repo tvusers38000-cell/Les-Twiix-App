@@ -1318,6 +1318,9 @@ class HomePage extends StatelessWidget {
         ),
 
         const SizedBox(height: 18),
+        const SectionTitle('Partenaires'),
+        const _SorarePartnerCard(),
+        const SizedBox(height: 18),
         const SectionTitle('Dernières actus'),
 
         ...state.news.take(5).map(
@@ -1333,6 +1336,105 @@ class HomePage extends StatelessWidget {
     );
   }
 }
+class _SorarePartnerCard extends StatelessWidget {
+  const _SorarePartnerCard();
+
+  static const _code = 'TWIIX';
+  static const _gold = Color(0xFFFFD47A);
+  static final _sorareUrl = Uri.https('sorare.com', '/fr');
+
+  Future<void> _copyCode(BuildContext context) async {
+    var message = 'Code TWIIX copié !';
+    try {
+      await Clipboard.setData(const ClipboardData(text: _code));
+    } catch (_) {
+      message = 'Copie impossible. Le code est TWIIX.';
+    }
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _openSorare(BuildContext context) async {
+    try {
+      if (await launchUrl(_sorareUrl, mode: LaunchMode.externalApplication)) {
+        return;
+      }
+    } catch (_) {
+      // Show the same message if Android cannot open the link.
+    }
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Impossible d’ouvrir Sorare.')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFF2B2016), Color(0xFF17131A)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        border: Border.all(color: _gold.withValues(alpha: 0.38)),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.style_outlined, color: _gold, size: 30),
+              SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'Sorare × Les Twiix',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            '50 Gems offertes pour ouvrir un pack Gold',
+            style: TextStyle(
+              color: _gold,
+              fontSize: 16,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Avec le code TWIIX, selon les conditions de l’offre Sorare.',
+            style: TextStyle(color: Colors.white70),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: () => unawaited(_copyCode(context)),
+                icon: const Icon(Icons.copy_outlined, size: 18),
+                label: const Text('Copier TWIIX'),
+              ),
+              TextButton.icon(
+                onPressed: () => unawaited(_openSorare(context)),
+                icon: const Icon(Icons.open_in_new, size: 18),
+                label: const Text('Ouvrir Sorare'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class HeroCard extends StatefulWidget {
   final bool isLive;
 
